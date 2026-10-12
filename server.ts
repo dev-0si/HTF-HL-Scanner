@@ -491,6 +491,12 @@ export type FailoverState =
 
 export const FAILOVER_PENDING_TIMEOUT_MS = 30 * 1000; // 30s
 export const FAILOVER_RETURN_CONFIRMATION_MS = 60 * 1000; // 60s
+// Rule R-5.9.X: return-check reconcile runs in the background under a time budget so it never delays the 1 s state loop.
+// Test value 120 s; if exceeded, stay RETURN_PENDING and log return_check_timeout.
+export const RETURN_CHECK_TIME_BUDGET_MS = 120 * 1000; // 120s test value
+// Rule R-5.9.X: after a failed reconcile, retry on the 1 s loop after this cooldown so recovery is possible
+// without any state forcing (a skip is never a failure and never blocks RETURN_PENDING).
+export const RETURN_CHECK_RETRY_INTERVAL_MS = 10 * 1000; // 10s test value
 
 // Required K-line stream set for primary (MEXC):
 // DIRECT_KLINE_COMPONENTS: 'KLINE_4H', 'KLINE_D', 'KLINE_W', 'KLINE_M'
@@ -516,10 +522,6 @@ let failoverEvalInterval: NodeJS.Timeout | null = null;
 let lastMexcKlineError: string | null = null;
 function getLastMexcKlineError(): string | null {
   return lastMexcKlineError;
-}
-
-function restUnusableNoError(bars: NormalizedKlineBar[] | null, mexcError: string | null): boolean {
-  return !mexcError && (bars === null || bars.length === 0);
 }
 
 // Step 5.9.2b Item 5: Binance live source stub
@@ -775,15 +777,17 @@ interface ReturnPendingReconcileResult {
   reason?: string;
   checkedPairs: number;
   // TEST-ONLY (remove in 5.11): counts for verification
-  returnCheckRestCallCount?: number;
-  checked?: number;
-  skippedContractDne?: number;
-  skippedNoHistory?: number;
-  skippedRestUnavailable?: number;
-  failed?: number;
+   returnCheckRestCallCount?: number;
+   checked?: number;
+   skippedContractMissing?: number;
+   skippedNoDataBoth?: number;
+   failed?: number;
+   durationMs?: number;
+   scopePairCount?: number;
 }
 
 async function evaluateReturnPendingRestReconcile(returnEnteredAtMs: number): Promise<ReturnPendingReconcileResult> {
+  const reconcileStartedAtMs = Date.now();
   const fallbackSinceMs = fallbackActiveEnteredAtMs ?? returnEnteredAtMs;
   let restCallCount = 0;
   const trackedCandidates: BackfillCandidate[] = [];
@@ -819,15 +823,28 @@ async function evaluateReturnPendingRestReconcile(returnEnteredAtMs: number): Pr
   }
 
   let checkedCount = 0;
-  let skippedContractDneCount = 0;
-  let skippedNoHistoryCount = 0;
-  let skippedRestUnavailableCount = 0;
+  let skippedContractMissingCount = 0;
+  let skippedNoDataBothCount = 0;
   let failedCount = 0;
   // TEST-ONLY (remove in 5.11): dedup skipped-pairs logging
   const returnCheckSkippedReasons = new Set<string>();
 
+  // Rule R-5.9.X scope: only judge pairs and timeframes whose candle closed during the outage window
+  // (outage start fallbackSinceMs .. now). A timeframe is in scope only when the candle that was open at
+  // the outage start has since closed, i.e. its close boundary falls inside the outage window. Timeframes
+  // whose boundary was not crossed are out of scope for every pair, so no REST call is made for them at all.
+  const reconcileNowMs = Date.now();
+  const timeframesToCheck: BackfillTimeframe[] = [];
+  for (const tf of BACKFILL_TIMEFRAMES) {
+    const candleOpenAtOutageStartMs = getExpectedLatestClosedCandleCloseMs(fallbackSinceMs, tf);
+    const candleCloseAtOutageWindowMs = computeCandleCloseTimeMs(candleOpenAtOutageStartMs, tf);
+    if (reconcileNowMs > candleCloseAtOutageWindowMs) {
+      timeframesToCheck.push(tf);
+    }
+  }
+
   for (const candidate of trackedCandidates) {
-    for (const tf of BACKFILL_TIMEFRAMES) {
+    for (const tf of timeframesToCheck) {
       if (!collectorActive) {
         return { pass: false, reason: 'collector_inactive', checkedPairs };
       }
@@ -842,34 +859,33 @@ async function evaluateReturnPendingRestReconcile(returnEnteredAtMs: number): Pr
         [candidate.instrumentId, tf]
       );
       const lastStoredOpenMs = lastStoredRes.rows[0]?.open_time ? lastStoredRes.rows[0].open_time.getTime() : null;
+      const dbLastCloseMs = lastStoredOpenMs !== null ? computeCandleCloseTimeMs(lastStoredOpenMs, tf) : null;
+      const restLastCloseMs = bars && bars.length > 0 ? bars[bars.length - 1].closeTimeMs : null;
+      const pairLastCloseMs = Math.max(dbLastCloseMs ?? 0, restLastCloseMs ?? 0);
+
+      // Rule R-5.9.X scope: this pair+timeframe had no candle close during the outage window -> not judged.
+      if (pairLastCloseMs <= fallbackSinceMs) {
+        continue;
+      }
+
+      // a) REST answers "Contract does not exist" -> SKIP the pair for all timeframes.
+      if (mexcError && mexcError.includes('Contract does not exist')) {
+        const reason = 'contract_missing';
+        const skipKey = `${candidate.mexcSymbol}:${tf}:${reason}`;
+        if (!returnCheckSkippedReasons.has(skipKey)) {
+          returnCheckSkippedReasons.add(skipKey);
+          const skipLog = `return check skipped: ${reason} ${candidate.mexcSymbol}:${tf}`;
+          console.log(`[ReturnCheck] ${skipLog}`);
+          appendCollectorLog('RETURN_CHECK_SKIPPED', skipLog);
+        }
+        skippedContractMissingCount++;
+        continue;
+      }
 
       if (closedBars.length === 0) {
-        if (mexcError && mexcError.includes('Contract does not exist')) {
-          const reason = 'contract_does_not_exist';
-          const skipKey = `${candidate.mexcSymbol}:${tf}:${reason}`;
-          if (!returnCheckSkippedReasons.has(skipKey)) {
-            returnCheckSkippedReasons.add(skipKey);
-            const skipLog = `return check skipped: ${reason} ${candidate.mexcSymbol}:${tf}`;
-            console.log(`[ReturnCheck] ${skipLog}`);
-            appendCollectorLog('RETURN_CHECK_SKIPPED', skipLog);
-          }
-          skippedContractDneCount++;
-          continue;
-        }
-        if (restUnusableNoError(bars, mexcError)) {
-          const reason = 'rest_unavailable';
-          const skipKey = `${candidate.mexcSymbol}:${tf}:${reason}`;
-          if (!returnCheckSkippedReasons.has(skipKey)) {
-            returnCheckSkippedReasons.add(skipKey);
-            const skipLog = `return check skipped: ${reason} ${candidate.mexcSymbol}:${tf}`;
-            console.log(`[ReturnCheck] ${skipLog}`);
-            appendCollectorLog('RETURN_CHECK_SKIPPED', skipLog);
-          }
-          skippedRestUnavailableCount++;
-          continue;
-        }
+        // b) No closed candle on REST and none in the database for this pair+timeframe -> SKIP.
         if (lastStoredOpenMs === null) {
-          const reason = 'no_history';
+          const reason = 'no_data_both';
           const skipKey = `${candidate.mexcSymbol}:${tf}:${reason}`;
           if (!returnCheckSkippedReasons.has(skipKey)) {
             returnCheckSkippedReasons.add(skipKey);
@@ -877,9 +893,10 @@ async function evaluateReturnPendingRestReconcile(returnEnteredAtMs: number): Pr
             console.log(`[ReturnCheck] ${skipLog}`);
             appendCollectorLog('RETURN_CHECK_SKIPPED', skipLog);
           }
-          skippedNoHistoryCount++;
+          skippedNoDataBothCount++;
           continue;
         }
+        // c) Database has closed candles, REST returns none, error is not "Contract does not exist" -> BLOCK.
         return { pass: false, reason: `rest_no_closed_candles:${candidate.instrumentId}:${tf}`, checkedPairs };
       }
 
@@ -896,18 +913,20 @@ async function evaluateReturnPendingRestReconcile(returnEnteredAtMs: number): Pr
 
   // TEST-ONLY: expose REST call count for return-check (remove in 5.11)
    const returnCheckRestCallCount = restCallCount;
+   const durationMs = Date.now() - reconcileStartedAtMs;
   const result: ReturnPendingReconcileResult = {
     pass: true,
     checkedPairs,
     returnCheckRestCallCount,
     checked: checkedCount,
-    skippedContractDne: skippedContractDneCount,
-    skippedNoHistory: skippedNoHistoryCount,
-    skippedRestUnavailable: skippedRestUnavailableCount,
+   skippedContractMissing: skippedContractMissingCount,
+   skippedNoDataBoth: skippedNoDataBothCount,
     failed: failedCount,
+    durationMs,
+    scopePairCount: trackedCandidates.length * timeframesToCheck.length,
   };
   result.returnCheckRestCallCount = restCallCount;
-  console.log(`[ReturnCheck] Made ${restCallCount} REST calls (checked=${checkedCount}, skipped_contract_dne=${skippedContractDneCount}, skipped_no_history=${skippedNoHistoryCount}, skipped_rest_unavailable=${skippedRestUnavailableCount}, failed=${failedCount})`);
+  console.log(`[ReturnCheck] Made ${returnCheckRestCallCount} REST calls in ${durationMs}ms (checked=${checkedCount}, skipped_contract_missing=${skippedContractMissingCount}, skipped_no_data_both=${skippedNoDataBothCount}, failed=${failedCount})`);
   return result;
 }
 
@@ -915,6 +934,56 @@ async function evaluateReturnPendingRestReconcile(returnEnteredAtMs: number): Pr
 let failoverEvalInFlight = false;
 // TEST-ONLY: expose last return-check REST call count (remove in 5.11)
 let lastReturnCheckRestCallCount = 0;
+// Rule R-5.9.X: the return-check reconcile runs detached from the 1 s state loop under a time budget.
+let returnCheckInFlight = false;
+let returnCheckStartedAtMs = 0;
+let returnCheckTimedOut = false;
+let returnCheckCompletedAtMs = 0;
+let lastReturnCheckResult: ReturnPendingReconcileResult | null = null;
+
+function startReturnCheckInBackground(returnEnteredAtMs: number): void {
+  returnCheckInFlight = true;
+  returnCheckTimedOut = false;
+  returnCheckStartedAtMs = Date.now();
+  const startedAtMs = returnCheckStartedAtMs;
+  void (async () => {
+    try {
+      const result = await evaluateReturnPendingRestReconcile(returnEnteredAtMs);
+      result.durationMs = Date.now() - startedAtMs;
+      lastReturnCheckResult = result;
+      lastReturnCheckRestCallCount = result.returnCheckRestCallCount ?? 0;
+      if (!result.pass && result.reason) {
+        if (!returnBlockedLoggedReasons.has(result.reason)) {
+          returnBlockedLoggedReasons.add(result.reason);
+          const blockedLog = `return blocked: ${result.reason}`;
+          console.log(`[Failover] ${blockedLog}`);
+          appendCollectorLog('RETURN_BLOCKED', blockedLog, 'warn');
+        }
+      } else if (result.pass) {
+        returnBlockedLoggedReasons.clear();
+      }
+    } catch (err) {
+      const reason = `return_check_error:${err instanceof Error ? err.message : String(err)}`;
+      if (!returnBlockedLoggedReasons.has(reason)) {
+        returnBlockedLoggedReasons.add(reason);
+        console.log(`[Failover] return blocked: ${reason}`);
+        appendCollectorLog('RETURN_BLOCKED', `return blocked: ${reason}`, 'warn');
+      }
+      lastReturnCheckResult = { pass: false, reason, checkedPairs: 0, returnCheckRestCallCount: 0, failed: 1 };
+    } finally {
+      returnCheckInFlight = false;
+      returnCheckCompletedAtMs = Date.now();
+    }
+  })();
+}
+
+function resetReturnCheckBackground(): void {
+  returnCheckInFlight = false;
+  returnCheckTimedOut = false;
+  returnCheckStartedAtMs = 0;
+  returnCheckCompletedAtMs = 0;
+  lastReturnCheckResult = null;
+}
 async function evaluateRealFailoverStateMachine(nowMs = Date.now()): Promise<void> {
   if (failoverEvalInFlight) return;
   failoverEvalInFlight = true;
@@ -937,27 +1006,34 @@ async function evaluateRealFailoverStateMachine(nowMs = Date.now()): Promise<voi
       preCheckReason = chk.reason;
     }
 
-    let restReconcilePass = true;
+    // Rule R-5.9.X: reconcile runs detached under a time budget so it never delays the 1 s loop, but it still
+    // gates the transition. restReconcilePass stays false until a completed background check has passed.
+    let restReconcilePass = false;
     let restReconcileCheckedPairs = 0;
-    let lastReturnCheckResult: ReturnPendingReconcileResult | null = null;
     if (failoverState === 'RETURN_PENDING' && returnPendingEnteredAtMs !== null) {
       const returnElapsed = nowMs - returnPendingEnteredAtMs;
       if (returnElapsed >= FAILOVER_RETURN_CONFIRMATION_MS) {
-        const result = await evaluateReturnPendingRestReconcile(returnPendingEnteredAtMs);
-        restReconcilePass = result.pass;
-        restReconcileCheckedPairs = result.checkedPairs;
-        lastReturnCheckResult = result;
-        // TEST-ONLY: capture REST call count (remove in 5.11)
-        lastReturnCheckRestCallCount = result.returnCheckRestCallCount ?? 0;
-        if (!result.pass && result.reason) {
-          if (!returnBlockedLoggedReasons.has(result.reason)) {
-            returnBlockedLoggedReasons.add(result.reason);
-            const blockedLog = `return blocked: ${result.reason}`;
-            console.log(`[Failover] ${blockedLog}`);
-            appendCollectorLog('RETURN_BLOCKED', blockedLog, 'warn');
+        if (returnCheckInFlight) {
+          // Budget exceeded: stay RETURN_PENDING and log return_check_timeout once.
+          if (!returnCheckTimedOut && nowMs - returnCheckStartedAtMs > RETURN_CHECK_TIME_BUDGET_MS) {
+            returnCheckTimedOut = true;
+            const timeoutLog = `return_check_timeout: exceeded ${RETURN_CHECK_TIME_BUDGET_MS}ms budget after ${nowMs - returnCheckStartedAtMs}ms`;
+            console.log(`[Failover] ${timeoutLog}`);
+            appendCollectorLog('RETURN_CHECK_TIMEOUT', timeoutLog, 'warn');
           }
-        } else if (result.pass) {
-          returnBlockedLoggedReasons.clear();
+        } else if (lastReturnCheckResult) {
+          if (lastReturnCheckResult.pass) {
+            restReconcilePass = true;
+            restReconcileCheckedPairs = lastReturnCheckResult.checkedPairs;
+          } else if (nowMs - returnCheckCompletedAtMs < RETURN_CHECK_RETRY_INTERVAL_MS) {
+            // Recent failure: stay RETURN_PENDING and keep the recorded reason for this cycle.
+            restReconcileCheckedPairs = lastReturnCheckResult.checkedPairs;
+          } else {
+            // Retry cooldown elapsed: re-run the reconcile so recovery is possible without forcing state.
+            startReturnCheckInBackground(returnPendingEnteredAtMs);
+          }
+        } else {
+          startReturnCheckInBackground(returnPendingEnteredAtMs);
         }
       }
     }
@@ -997,10 +1073,15 @@ async function evaluateRealFailoverStateMachine(nowMs = Date.now()): Promise<voi
         returnBlockedLoggedReasons.clear();
       }
 
+      // Rule R-5.9.X: a fresh return-pending cycle gets a fresh background reconcile.
+      if (step.nextState === 'RETURN_PENDING' && prevState !== 'RETURN_PENDING') {
+        resetReturnCheckBackground();
+      }
+
       let logMsg = step.log;
       if (step.action === 'CONFIRM_PRIMARY_OK') {
         const rc = lastReturnCheckResult;
-        logMsg = `Transitioned RETURN_PENDING -> PRIMARY_OK: REST reconcile passed (checked=${rc?.checked ?? 0}, skipped_contract_dne=${rc?.skippedContractDne ?? 0}, skipped_no_history=${rc?.skippedNoHistory ?? 0}, failed=${rc?.failed ?? 0})`;
+        logMsg = `Transitioned RETURN_PENDING -> PRIMARY_OK: REST reconcile passed (checked=${rc?.checked ?? 0}, skipped_contract_missing=${rc?.skippedContractMissing ?? 0}, skipped_no_data_both=${rc?.skippedNoDataBoth ?? 0}, failed=${rc?.failed ?? 0}, rest_calls=${rc?.returnCheckRestCallCount ?? lastReturnCheckRestCallCount}, duration_ms=${rc?.durationMs ?? 0})`;
       }
       console.log(`[Failover] ${logMsg}`);
       appendCollectorLog('FAILOVER_STATE_CHANGED', logMsg);
