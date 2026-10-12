@@ -119,3 +119,13 @@ AGENT WORKFLOW (applies to every prompt, every agent)
 4. Failover state machine: PRIMARY_OK, FALLBACK_PENDING (30 s test value), FALLBACK_ACTIVE, RETURN_PENDING (60 s + REST reconcile + continuity). Entry: all required K-line streams of the primary are UNAVAILABLE (required set: 4H, D, W, M; 3M, 6M, 1Y are derived from M). The state machine is evaluated by one collector-level 1 s timer, started after singleton lock acquisition and cleared only on collector shutdown, independent of the K-line WebSocket, plus on health updates. If pre-checks fail after 30 s: stay in FALLBACK_PENDING, re-check on that 1 s loop and on health updates (no state-specific retry timer), log "fallback blocked" once per reason. Manual switch only in PRIMARY_OK. Binance primary falling back to MEXC keeps source MEXC. State is NOT persisted: restart resets to PRIMARY_OK (clears is_fallback_active, one log line); the saved primary is kept.
 5. New phase 5.9W (Binance WebSocket: K-lines, price, depth, same health states and labels) after 5.9 and before forex 5.10. Amends decision 3 ("no Binance WebSocket yet").
 6. is_primary_active on MEXC provider_health rows follows the primary (FALSE while Binance is primary); is_fallback_active follows the state machine.
+
+RULE R-5.9.X: INCOMPLETE AND NEW-LISTING SYMBOLS (STRICT)
+A symbol is judged only on the candles it actually has, in the database and on MEXC REST. Never create, estimate, backfill, or fabricate candles or gaps for history that does not exist.
+A timeframe with no closed candle in the database and none on REST is SKIPPED for that symbol (new listing or incomplete history). A skip is never a failure and never blocks RETURN_PENDING.
+A pair for which MEXC REST answers "Contract does not exist" is SKIPPED for all timeframes. A skip is never a failure.
+A symbol with no complete W or M candle is evaluated only on the timeframes where it has data (for example 4H and D).
+Block the return (rest_no_closed_candles) only if the database has closed candles for that pair and timeframe but REST returns none, and the REST error is not "Contract does not exist".
+Pre-listing history is never a gap: do not write OPEN or UNRECOVERABLE gap rows for periods before the first candle the symbol ever had.
+Log each skip once: "return check skipped: <reason> <pair>:<tf>". The PRIMARY_OK log shows counts of checked, skipped by reason, and failed.
+This rule overrides any earlier rule that conflicts with it. If code and this rule disagree, report it as UNVERIFIED and do not change the rule.
