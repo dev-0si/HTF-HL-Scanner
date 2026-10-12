@@ -1,0 +1,6 @@
+{
+  "name": "HTF High/Low Scanner",
+  "description": "Institutional Higher Timeframe Breakout & Liquidity Scanner for perpetual swaps, spot, and cross-market analysis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

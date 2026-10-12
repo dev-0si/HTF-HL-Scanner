@@ -1,0 +1,81 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --canvas-root: #0B1F3A;
+    --surface-sidebar: #08162B;
+    --surface-card: #0F284B;
+    --surface-elevated: #14335E;
+    --surface-overlay: #183D6F;
+    --border-hairline: #1E3A63;
+    --border-subtle: #2A4B7C;
+    --border-focus: #38BDF8;
+    --status-active: #10B981;
+    --status-stale: #F59E0B;
+    --status-recovering: #FB923C;
+    --status-disconnected: #EF4444;
+    --break-high: #34D399;
+    --break-low: #F87171;
+    --arrival-flash: #1E40AF;
+  }
+
+  body {
+    background-color: #0B1F3A;
+    color: #d4e4fa;
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* Ensure inputs, buttons, tables inherit the geometric sans-serif */
+  button, input, select, textarea, table {
+    font-family: inherit;
+  }
+
+  /* Custom scrollbar for dark financial console */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #08162B;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #1E3A63;
+    border-radius: 3px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #2A4B7C;
+  }
+}
+
+.font-display {
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  letter-spacing: -0.02em;
+}
+
+.font-mono-nums {
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+@keyframes flash-arrival {
+  0% {
+    background-color: rgba(30, 64, 175, 0.45);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.animate-arrival {
+  animation: flash-arrival 2.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
