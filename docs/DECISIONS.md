@@ -1,6 +1,8 @@
+# docs/DECISIONS.md
+
 Keep Vite + React (adapted build); deployment comes later.
 Theme toggle button removed by owner request; its header spot is reserved for a future Alerts button. Change nothing else.
-Backend runs on Node (Express + ws + pg) because AI Studio can’t run Python; revisit at deployment
+Backend runs on Node (Express + ws + pg) because AI Studio can't run Python; revisit at deployment
 Scope is USDT-quoted perpetuals only (USDT.P). Other quotes are excluded for now. The allowed quote list is a single setting in server.ts
 MEXC PRICE_WS starting values (OUR CHOICE, not PRD): 15s stale threshold, exponential reconnect backoff 1s to 30s max, and UNAVAILABLE after 5 consecutive reconnect failures. Bulk REST /api/v1/contract/ticker is fetched on startup and before each 5-minute liquidity snapshot to populate holdVol when push.tickers omits it.
 Collector singleton lock lifecycle starting values (OUR CHOICE, not PRD): retry pg_try_advisory_lock(104729) every 2s for up to 60s (fast-retry window) and then every 10s indefinitely in the background until acquired, run SELECT 1 keepalive on collectorLockClient every 30s, set PRICE_WS and DEPTH_WS to UNAVAILABLE on startup before lock acquisition and whenever the collector stops, and automatically re-acquire the lock and restart the collector if collectorLockClient errors or closes. Supports optional DATABASE_URL_DIRECT (non-pooled) for the lock client, falling back to an in-memory derived direct URL (removing -pooler from DATABASE_URL hostname), plus a 200-event in-memory collector log ring buffer exposed at temporary route GET /api/v1/_test/collector-log.
@@ -74,7 +76,7 @@ Open / UNVERIFIED:
    If the primary is switched later, a gap can be retried against the new
    primary.
 
-   ## 5.9.1 Primary exchange switch (approved 2026-10-11, not locked)
+## 5.9.1 Primary exchange switch (approved 2026-10-11)
 
 5. A manual switch lets the user change the primary exchange (MEXC or Binance);
    the primary is not fixed to MEXC. The manual switch is separate from the
@@ -93,26 +95,8 @@ Open / UNVERIFIED:
 
 9. PRD 14.6 (MEXC fixed as primary) needs a matching update.
 
-RESPONSE RULES (apply to every prompt)
-1. Do only the listed tasks. Do not remove, rewrite or "improve" existing checks or code outside the scope. If something outside the scope blocks you, report it as UNVERIFIED and stop.
-2. Reply only in the FINAL REPLY FORMAT. Do not repeat the prompt, do not list your actions, do not paste whole files.
-3. Show only changed or relevant lines, each with file:line.
-4. provider_health: show ONE count line by state (e.g. "10 rows: 10 HEALTHY") unless the prompt changed health code, then show the changed rows only.
-5. Cap each raw output at about 15 lines, then write "(+N more)". Show full output only if a check failed.
-6. EVIDENCE RULE: every claim needs raw output with file:line, otherwise write UNVERIFIED with the reason. Write "UNVERIFIED: none" only if every item has raw output.
-7. Do not run extra tests, probes or restarts that the prompt did not ask for. Never run two copies of the app.
-8. Keep the final reply as short as the format allows.
-
-AGENT WORKFLOW (applies to every prompt, every agent)
-1. Read this file and the files named in the prompt before coding. Do only the task in SCOPE, one small chunk at a time.
-2. Do not fix, refactor or add anything outside SCOPE. If you find a problem, report it and propose the fix (file:line, max 5 lines); do not apply it.
-3. Test only what proves the change. Show raw output (max 15 lines per item, "(+N more)") and file:line for every change.
-4. Mark anything you did not run or show as UNVERIFIED. Never write "UNVERIFIED: none" unless every item has raw evidence.
-5. If a test fails or a step is blocked: STOP and report. Do not retry with a different approach.
-6. When the task is done: STOP. Send the FINAL REPLY FORMAT from the prompt and wait. Do not start the next task, do not lock or mark any phase done. The user confirms through the chat assistant.
-7. Do not restart the server, change data, or touch test routes unless the prompt says so.
-
 ## 5.9.2b DECISIONS (locked in chat 2026-10-12; phase 5.9.2b itself not locked)
+
 1. Manual primary (MEXC or BINANCE) is persisted in table scanner_settings (one row) and kept across restarts.
 2. Switch endpoint POST /api/v1/scanner/primary-exchange, body {"primary":..., "confirm":true}. 400 if confirm is not true or primary is invalid. 409 if state is not PRIMARY_OK or a gap run is in flight. Same primary = no change. Response {"primary","previous","testOnly":true}. Takes effect immediately on live data (stub only until 5.9W). Resets gap retry counters (repair_attempt_count 0, UNRECOVERABLE to OPEN). One auth hook point; auth deferred.
 3. Binance live source is STUBBED in 5.9 (logs only, no Binance REST or WebSocket). BINANCE is test-only until 5.9W, then the flag is removed. Gap repair with BINANCE primary returns "skipped: Binance repair not available yet" (no MEXC fetch). Amended by decision 5.
@@ -120,7 +104,8 @@ AGENT WORKFLOW (applies to every prompt, every agent)
 5. New phase 5.9W (Binance WebSocket: K-lines, price, depth, same health states and labels) after 5.9 and before forex 5.10. Amends decision 3 ("no Binance WebSocket yet").
 6. is_primary_active on MEXC provider_health rows follows the primary (FALSE while Binance is primary); is_fallback_active follows the state machine.
 
-RULE R-5.9.X: INCOMPLETE AND NEW-LISTING SYMBOLS (STRICT)
+## RULE R-5.9.X: INCOMPLETE AND NEW-LISTING SYMBOLS (STRICT)
+
 A symbol is judged only on the candles it actually has, in the database and on MEXC REST. Never create, estimate, backfill, or fabricate candles or gaps for history that does not exist.
 A timeframe with no closed candle in the database and none on REST is SKIPPED for that symbol (new listing or incomplete history). A skip is never a failure and never blocks RETURN_PENDING.
 A pair for which MEXC REST answers "Contract does not exist" is SKIPPED for all timeframes. A skip is never a failure.
@@ -129,3 +114,66 @@ Block the return (rest_no_closed_candles) only if the database has closed candle
 Pre-listing history is never a gap: do not write OPEN or UNRECOVERABLE gap rows for periods before the first candle the symbol ever had.
 Log each skip once: "return check skipped: <reason> <pair>:<tf>". The PRIMARY_OK log shows counts of checked, skipped by reason, and failed.
 This rule overrides any earlier rule that conflicts with it. If code and this rule disagree, report it as UNVERIFIED and do not change the rule.
+
+## 5.9W Binance WebSocket (LOCKED 2026-10-14)
+
+10. Streams are opened only for instruments that have a binance_symbol and
+    fallback eligibility (instruments.is_binance_fallback_eligible); instruments
+    without them are UNAVAILABLE while BINANCE is primary.
+
+11. Depth uses the partial book stream with 10 levels; a REST snapshot is taken
+    on every (re)connect.
+
+12. The subscribe pacer is kept; Binance pacing is about 5 subscribes per
+    second (test value; the limit is 10 incoming messages per second per
+    connection). Stream cap 200 per connection as a config constant (Binance
+    doc conflict on 1024 unresolved: re-check once with a live subscribe test
+    in 5.9W.2). Symbols are split across sockets when over the cap. A planned
+    reconnect before the 24 h connection limit.
+
+13. Reconnect policy is identical to MEXC: exponential backoff 1s to 30s,
+    UNAVAILABLE after 5 consecutive failures.
+
+14. Required streams are 4H, D, W, M; 3M, 6M, 1Y are derived from M. The
+    required set follows the current primary.
+
+15. provider_health rows are written for BINANCE; the hardcoded MEXC updates
+    (component health, is_fallback_active, is_primary_active) follow the current
+    primary.
+
+16. Base URL wss://fstream.binance.com with routed paths; depth streams on
+    /public; kline and price streams on /market; unrouted URLs are not used
+    (legacy decommissioned 2026-04-23). Source: official Binance USD-M
+    Futures WebSocket docs.
+
+17. Live candle source is BINANCE under manual primary; BINANCE_FALLBACK is
+    used only on automatic failover.
+
+18. Test hooks (testOnly flag, outage switch, backdate anchor) stay until 5.11.
+19. Binance depth uses the 10-level partial book stream at 500 ms, stored as
+    a config constant (`<symbol>@depth10@500ms`). The official USD-M Futures
+    connector documents 500 ms as an allowed update speed.
+20. Simulated Binance depth handling: each frame replaces the stored top-10
+    book (no diff-merge); `pu !== previous u` is a gap and triggers a REST
+    snapshot. No frame for 5 update intervals (2.5 s) marks depth DEGRADED and
+    reconnects; each connect takes a REST snapshot. Three failed resync tries
+    mark depth UNAVAILABLE and enter the existing reconnect/backoff path. The
+    stale multiplier, resync try limit, and REST snapshot limit are config
+    constants. On a connection's first frame, with no previous `u`, accept it
+    as a baseline and set `previous u` to its `u`; UNVERIFIED against Binance
+    recovery guidance. Live replace semantics are parked; mock-only validation.
+
+21. Simulated 5.9W.2e provider health: BINANCE uses the same 10 component keys
+    and timeframe values as MEXC: REST, PRICE_WS, DEPTH_WS, KLINE_4H, KLINE_D,
+    KLINE_W, KLINE_M, KLINE_3M, KLINE_6M, KLINE_1Y. Derived 3M/6M/1Y rows
+    follow KLINE_M. REST covers kline close confirmation and depth snapshots.
+    Rows are created on first activation; default OFF writes and creates no
+    rows. Use only HEALTHY, DEGRADED, and UNAVAILABLE. Write only on state
+    transitions or reconnect_count changes. Stale means DEGRADED; five socket
+    failures or three failed depth resyncs mean UNAVAILABLE; recovery means
+    HEALTHY. Feed reconnect_count, error_reason, and last_usable_event_at from
+    manager/runner state. Leave is_primary_active/is_fallback_active at schema
+    defaults until 5.9W.2f; no schema change or live primary/failover wiring.
+    UNVERIFIED: provider_session_id population; reconnect-count aggregation
+    across multiple sockets; REST-row state arbitration across kline confirms
+    and depth snapshots; the row target for the three-failed-resync trigger.

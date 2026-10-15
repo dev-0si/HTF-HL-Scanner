@@ -6,6 +6,15 @@ import path from 'path';
 import { Pool, PoolClient } from 'pg';
 import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
+import { BinanceActivationController, isBinanceActivationEnabled } from './binanceActivation';
+import { BinanceKlineStreamRunner, filterEligibleBinanceKlineInstruments } from './binanceKlines';
+import { BinanceProviderHealthWriter, SqlBinanceHealthPersistence } from './binanceHealth';
+import {
+  BinanceDepthStreamRunner,
+  BinancePriceStreamRunner,
+  binanceWsManager,
+  filterEligibleBinancePriceInstruments,
+} from './binanceWs';
 
 const PORT = 3000;
 const WS_PATH = '/api/v1/ws';
@@ -37,9 +46,92 @@ const pool = new Pool({
   connectionTimeoutMillis: 10_000,
   query_timeout: 20_000,
 });
+const BINANCE_RUNNERS_ENABLED = isBinanceActivationEnabled(process.env.BINANCE_RUNNERS_ENABLED);
+const binanceHealthWriter = new BinanceProviderHealthWriter(new SqlBinanceHealthPersistence(pool));
+const binanceKlineRunner = new BinanceKlineStreamRunner();
+const binancePriceRunner = new BinancePriceStreamRunner();
+const binanceDepthRunner = new BinanceDepthStreamRunner();
+const binanceActivationController = new BinanceActivationController(
+  BINANCE_RUNNERS_ENABLED,
+  [
+    {
+      setSourceLabelResolver: (resolver) => binanceKlineRunner.setSourceLabelResolver(resolver),
+      start: () => {
+        binanceKlineRunner.startInstruments(
+          binanceWsManager,
+          filterEligibleBinanceKlineInstruments(Array.from(activeInstrumentsByMexcSymbol.values()).map((meta) => ({
+            instrumentId: meta.instrumentId,
+            binanceSymbol: meta.binanceSymbol,
+            isBinanceFallbackEligible: meta.isBinanceFallbackEligible,
+          }))),
+        );
+      },
+      stop: () => binanceKlineRunner.stop(),
+    },
+    {
+      setSourceLabelResolver: (resolver) => binancePriceRunner.setSourceLabelResolver(resolver),
+      start: () => {
+        binancePriceRunner.startInstruments(
+          binanceWsManager,
+          filterEligibleBinancePriceInstruments(Array.from(activeInstrumentsByMexcSymbol.values()).map((meta) => ({
+            instrumentId: meta.instrumentId,
+            binanceSymbol: meta.binanceSymbol,
+            isBinanceFallbackEligible: meta.isBinanceFallbackEligible,
+          }))),
+        );
+      },
+      stop: () => binancePriceRunner.stop(),
+    },
+    {
+      setSourceLabelResolver: (resolver) => binanceDepthRunner.setSourceLabelResolver(resolver),
+      start: () => {
+        binanceDepthRunner.startInstruments(
+          binanceWsManager,
+          Array.from(activeInstrumentsByMexcSymbol.values())
+            .filter((meta) => meta.binanceSymbol && meta.isBinanceFallbackEligible)
+            .map((meta) => ({ instrumentId: meta.instrumentId, binanceSymbol: meta.binanceSymbol as string })),
+        );
+      },
+      stop: () => binanceDepthRunner.stop(),
+    },
+    { setSourceLabelResolver: () => undefined, start: () => undefined, stop: () => binanceWsManager.stop() },
+  ],
+  binanceHealthWriter,
+);
+binanceKlineRunner.setActivePredicate(() => binanceActivationController.activeSource !== null);
+binancePriceRunner.setActivePredicate(() => binanceActivationController.activeSource !== null);
+binanceDepthRunner.setActivePredicate(() => binanceActivationController.activeSource !== null);
 pool.on('error', (err) => {
   console.warn('[DB] Unexpected error on idle client:', err.message);
 });
+
+// TEST-ONLY (remove in 5.11): Q-5.9.3-C6 simulated connect timeout for the kline-backfill enqueue DB call
+let testDbConnectTimeoutRejectUntilMs: number | null = null;
+const originalPoolQuery = pool.query.bind(pool);
+pool.query = ((...args: Parameters<typeof originalPoolQuery>) => {
+  if (testDbConnectTimeoutRejectUntilMs !== null) {
+    const remainingMs = testDbConnectTimeoutRejectUntilMs - Date.now();
+    if (remainingMs > 0) {
+      const sql =
+        typeof args[0] === 'string'
+          ? args[0]
+          : ((args[0] as { text?: string } | undefined)?.text ?? '');
+      if (
+        sql.includes('instrument_id = ANY($1::varchar(64)[])') &&
+        sql.includes('GROUP BY instrument_id, timeframe')
+      ) {
+        const err = new Error(
+          `timeout exceeded when trying to connect (simulated ${Math.ceil(remainingMs / 1000)}s remaining)`
+        ) as Error & { code?: string };
+        err.code = 'ETIMEDOUT';
+        return Promise.reject(err);
+      }
+    } else {
+      testDbConnectTimeoutRejectUntilMs = null;
+    }
+  }
+  return originalPoolQuery(...args);
+}) as typeof pool.query;
 
 function deriveDirectDatabaseUrl(rawUrl: string | undefined): string | undefined {
   if (!rawUrl || rawUrl.trim().length === 0) {
@@ -492,8 +584,10 @@ export type FailoverState =
 export const FAILOVER_PENDING_TIMEOUT_MS = 30 * 1000; // 30s
 export const FAILOVER_RETURN_CONFIRMATION_MS = 60 * 1000; // 60s
 // Rule R-5.9.X: return-check reconcile runs in the background under a time budget so it never delays the 1 s state loop.
-// Test value 120 s; if exceeded, stay RETURN_PENDING and log return_check_timeout.
-export const RETURN_CHECK_TIME_BUDGET_MS = 120 * 1000; // 120s test value
+// Base test value 120 s; the effective budget is max(120 s, in-scope REST calls x 1.5 s), counted before the run starts.
+export const RETURN_CHECK_TIME_BUDGET_MS = 120 * 1000; // 120s base test value
+// Rule R-5.9.X: per in-scope REST call allowance used to scale the budget above the base.
+export const RETURN_CHECK_MS_PER_REST_CALL = 1_500; // 1.5s per in-scope REST call
 // Rule R-5.9.X: after a failed reconcile, retry on the 1 s loop after this cooldown so recovery is possible
 // without any state forcing (a skip is never a failure and never blocks RETURN_PENDING).
 export const RETURN_CHECK_RETRY_INTERVAL_MS = 10 * 1000; // 10s test value
@@ -515,6 +609,8 @@ let fallbackActiveEnteredAtMs: number | null = null;
 const fallbackBlockedLoggedReasons = new Set<string>();
 const returnBlockedLoggedReasons = new Set<string>();
 let simulatedPrimaryOutage = false;
+// TEST-ONLY (remove in 5.11): one-shot backdate for fallbackActiveEnteredAtMs, settable only via /api/v1/_test/simulate-outage
+let testBackdateAnchorMs: number | null = null;
 // TEST-ONLY (remove in 5.11): force return-check continuity failure for testing
 let forcedReturnCheckFail = false;
 let failoverEvalInterval: NodeJS.Timeout | null = null;
@@ -524,11 +620,24 @@ function getLastMexcKlineError(): string | null {
   return lastMexcKlineError;
 }
 
-// Step 5.9.2b Item 5: Binance live source stub
-function processBinanceLiveSourceStub(action: string, payload?: unknown): void {
-  const msg = `Binance live source stub: action=${action}${payload ? ` payload=${JSON.stringify(payload)}` : ''}`;
-  console.log(`[BinanceLiveStub] ${msg}`);
-  appendCollectorLog('BINANCE_LIVE_STUB', msg);
+function resolveActiveBinanceSource(): 'BINANCE' | 'BINANCE_FALLBACK' | null {
+  if (!BINANCE_RUNNERS_ENABLED) return null;
+  const failoverUsingOtherExchange = failoverState === 'FALLBACK_ACTIVE' || failoverState === 'RETURN_PENDING';
+  if (currentPrimaryExchange === 'BINANCE') {
+    return failoverUsingOtherExchange ? null : 'BINANCE';
+  }
+  return failoverUsingOtherExchange ? 'BINANCE_FALLBACK' : null;
+}
+
+async function syncBinanceLiveSource(action: string): Promise<void> {
+  if (!BINANCE_RUNNERS_ENABLED) return;
+  const nextSource = resolveActiveBinanceSource();
+  try {
+    await binanceActivationController.transition(nextSource);
+    console.log(`[BinanceLive] action=${action} source=${nextSource ?? 'INACTIVE'}`);
+  } catch (error) {
+    console.error('[BinanceLive] activation transition failed:', error);
+  }
 }
 
 // Step 5.9.2b Item 1: Persisted primary reader
@@ -940,8 +1049,46 @@ let returnCheckStartedAtMs = 0;
 let returnCheckTimedOut = false;
 let returnCheckCompletedAtMs = 0;
 let lastReturnCheckResult: ReturnPendingReconcileResult | null = null;
+// Rule R-5.9.X: effective budget for the run in flight, scaled from the in-scope REST call count.
+let returnCheckBudgetMs = RETURN_CHECK_TIME_BUDGET_MS;
+// Rule R-5.9.X: single in-flight guard log dedup (one line per skip episode).
+let returnCheckAlreadyRunningLogged = false;
+
+// Rule R-5.9.X: count the in-scope return-check REST calls before the run starts (pairs x timeframes whose
+// candle close boundary falls inside the outage window), so the budget scales from a real call count.
+function countReturnCheckInScopeRestCalls(fallbackSinceMs: number): number {
+  const nowMs = Date.now();
+  let timeframesInScope = 0;
+  for (const tf of BACKFILL_TIMEFRAMES) {
+    const candleOpenAtOutageStartMs = getExpectedLatestClosedCandleCloseMs(fallbackSinceMs, tf);
+    const candleCloseAtOutageWindowMs = computeCandleCloseTimeMs(candleOpenAtOutageStartMs, tf);
+    if (nowMs > candleCloseAtOutageWindowMs) {
+      timeframesInScope += 1;
+    }
+  }
+  return activeInstrumentsByMexcSymbol.size * timeframesInScope;
+}
 
 function startReturnCheckInBackground(returnEnteredAtMs: number): void {
+  if (returnCheckInFlight) {
+    if (!returnCheckAlreadyRunningLogged) {
+      returnCheckAlreadyRunningLogged = true;
+      const skipLog = 'return_check_already_running';
+      console.log(`[ReturnCheck] ${skipLog}`);
+      appendCollectorLog('RETURN_CHECK_ALREADY_RUNNING', skipLog, 'warn');
+    }
+    return;
+  }
+  returnCheckAlreadyRunningLogged = false;
+  const fallbackSinceMs = fallbackActiveEnteredAtMs ?? returnEnteredAtMs;
+  const inScopeRestCalls = countReturnCheckInScopeRestCalls(fallbackSinceMs);
+  returnCheckBudgetMs = Math.max(
+    RETURN_CHECK_TIME_BUDGET_MS,
+    inScopeRestCalls * RETURN_CHECK_MS_PER_REST_CALL
+  );
+  const budgetLog = `return_check_budget: in_scope_rest_calls=${inScopeRestCalls} budget_ms=${returnCheckBudgetMs} (max(${RETURN_CHECK_TIME_BUDGET_MS}, ${inScopeRestCalls} x ${RETURN_CHECK_MS_PER_REST_CALL}))`;
+  console.log(`[ReturnCheck] ${budgetLog}`);
+  appendCollectorLog('RETURN_CHECK_BUDGET', budgetLog);
   returnCheckInFlight = true;
   returnCheckTimedOut = false;
   returnCheckStartedAtMs = Date.now();
@@ -978,9 +1125,7 @@ function startReturnCheckInBackground(returnEnteredAtMs: number): void {
 }
 
 function resetReturnCheckBackground(): void {
-  returnCheckInFlight = false;
   returnCheckTimedOut = false;
-  returnCheckStartedAtMs = 0;
   returnCheckCompletedAtMs = 0;
   lastReturnCheckResult = null;
 }
@@ -1014,10 +1159,10 @@ async function evaluateRealFailoverStateMachine(nowMs = Date.now()): Promise<voi
       const returnElapsed = nowMs - returnPendingEnteredAtMs;
       if (returnElapsed >= FAILOVER_RETURN_CONFIRMATION_MS) {
         if (returnCheckInFlight) {
-          // Budget exceeded: stay RETURN_PENDING and log return_check_timeout once.
-          if (!returnCheckTimedOut && nowMs - returnCheckStartedAtMs > RETURN_CHECK_TIME_BUDGET_MS) {
+          // Scaled budget exceeded: stay RETURN_PENDING and log return_check_timeout once.
+          if (!returnCheckTimedOut && nowMs - returnCheckStartedAtMs > returnCheckBudgetMs) {
             returnCheckTimedOut = true;
-            const timeoutLog = `return_check_timeout: exceeded ${RETURN_CHECK_TIME_BUDGET_MS}ms budget after ${nowMs - returnCheckStartedAtMs}ms`;
+            const timeoutLog = `return_check_timeout: exceeded ${returnCheckBudgetMs}ms budget after ${nowMs - returnCheckStartedAtMs}ms`;
             console.log(`[Failover] ${timeoutLog}`);
             appendCollectorLog('RETURN_CHECK_TIMEOUT', timeoutLog, 'warn');
           }
@@ -1064,10 +1209,23 @@ async function evaluateRealFailoverStateMachine(nowMs = Date.now()): Promise<voi
       failoverState = step.nextState;
       fallbackPendingEnteredAtMs = step.nextPendingEnteredAtMs;
       returnPendingEnteredAtMs = step.nextReturnEnteredAtMs;
-      if (step.nextState === 'FALLBACK_ACTIVE') {
+      if (step.nextState === 'FALLBACK_ACTIVE' && fallbackActiveEnteredAtMs === null) {
         fallbackActiveEnteredAtMs = nowMs;
-      } else {
+        if (testBackdateAnchorMs !== null) {
+          fallbackActiveEnteredAtMs = testBackdateAnchorMs;
+          testBackdateAnchorMs = null;
+        }
+      } else if (step.nextState === 'PRIMARY_OK') {
         fallbackActiveEnteredAtMs = null;
+      }
+      if (step.nextState === 'FALLBACK_ACTIVE') {
+        for (const formingCandle of inMemoryFormingCandles.values()) {
+          formingCandle.quality = 'DEGRADED';
+        }
+      } else if (step.nextState === 'PRIMARY_OK') {
+        for (const formingCandle of inMemoryFormingCandles.values()) {
+          formingCandle.quality = 'HEALTHY';
+        }
       }
       if (prevState === 'RETURN_PENDING' && step.nextState !== 'RETURN_PENDING') {
         returnBlockedLoggedReasons.clear();
@@ -1097,6 +1255,7 @@ async function evaluateRealFailoverStateMachine(nowMs = Date.now()): Promise<voi
       for (const row of cachedMexcHealthByComponent.values()) {
         broadcastScannerMessage('PROVIDER_STATUS_CHANGED', row);
       }
+      await syncBinanceLiveSource(`FAILOVER_${step.nextState}`);
     } else {
       fallbackPendingEnteredAtMs = step.nextPendingEnteredAtMs;
       returnPendingEnteredAtMs = step.nextReturnEnteredAtMs;
@@ -4220,38 +4379,53 @@ async function shouldEnqueueCandidateForKlineBackfill(
   const needsBackfill = new Set<string>();
   if (candidateIds.length === 0) return needsBackfill;
 
-  const res = await pool.query<{
+  type EligibilityRow = {
     instrument_id: string;
     timeframe: BackfillTimeframe;
     cnt: string;
     max_close_ms: string | null;
     span_bars: string | null;
-  }>(
-    `
-      SELECT
-        instrument_id,
-        timeframe,
-        COUNT(*)::text AS cnt,
-        (EXTRACT(EPOCH FROM MAX(candle_close_time)) * 1000)::bigint::text AS max_close_ms,
-        CASE
-          WHEN timeframe = '4H' THEN
-            ROUND(EXTRACT(EPOCH FROM (MAX(candle_open_time) - MIN(candle_open_time))) / 14400.0) + 1
-          WHEN timeframe = 'D' THEN
-            ROUND(EXTRACT(EPOCH FROM (MAX(candle_open_time) - MIN(candle_open_time))) / 86400.0) + 1
-          WHEN timeframe = 'W' THEN
-            ROUND(EXTRACT(EPOCH FROM (MAX(candle_open_time) - MIN(candle_open_time))) / 604800.0) + 1
-          ELSE
-            ((EXTRACT(YEAR FROM AGE(MAX(candle_open_time), MIN(candle_open_time))) * 12) +
-              EXTRACT(MONTH FROM AGE(MAX(candle_open_time), MIN(candle_open_time))) + 1)
-        END::text AS span_bars
-      FROM candles
-      WHERE instrument_id = ANY($1::varchar(64)[])
-        AND timeframe IN ('4H', 'D', 'W', 'M')
-        AND is_completed = TRUE
-      GROUP BY instrument_id, timeframe
-    `,
-    [candidateIds]
-  );
+  };
+  let res: { rows: EligibilityRow[] };
+  try {
+    res = await pool.query<EligibilityRow>(
+      `
+        SELECT
+          instrument_id,
+          timeframe,
+          COUNT(*)::text AS cnt,
+          (EXTRACT(EPOCH FROM MAX(candle_close_time)) * 1000)::bigint::text AS max_close_ms,
+          CASE
+            WHEN timeframe = '4H' THEN
+              ROUND(EXTRACT(EPOCH FROM (MAX(candle_open_time) - MIN(candle_open_time))) / 14400.0) + 1
+            WHEN timeframe = 'D' THEN
+              ROUND(EXTRACT(EPOCH FROM (MAX(candle_open_time) - MIN(candle_open_time))) / 86400.0) + 1
+            WHEN timeframe = 'W' THEN
+              ROUND(EXTRACT(EPOCH FROM (MAX(candle_open_time) - MIN(candle_open_time))) / 604800.0) + 1
+            ELSE
+              ((EXTRACT(YEAR FROM AGE(MAX(candle_open_time), MIN(candle_open_time))) * 12) +
+                EXTRACT(MONTH FROM AGE(MAX(candle_open_time), MIN(candle_open_time))) + 1)
+          END::text AS span_bars
+        FROM candles
+        WHERE instrument_id = ANY($1::varchar(64)[])
+          AND timeframe IN ('4H', 'D', 'W', 'M')
+          AND is_completed = TRUE
+        GROUP BY instrument_id, timeframe
+      `,
+      [candidateIds]
+    );
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code;
+    const msg = err instanceof Error ? err.message : String(err);
+    if (code === 'ETIMEDOUT' || /timeout/i.test(msg)) {
+      for (const instrumentId of candidateIds) {
+        console.log(`backfill_enqueue_db_timeout: ${instrumentId}`);
+      }
+    } else {
+      console.warn(`[KlineBackfill] Enqueue eligibility DB query failed: ${msg}`);
+    }
+    return needsBackfill;
+  }
 
   const byInstTf = new Map<
     string,
@@ -4407,9 +4581,18 @@ async function enqueueQualifiedSymbolsForKlineBackfill(
   );
   if (unqueuedCandidates.length === 0) return;
 
-  const eligibleIds = await shouldEnqueueCandidateForKlineBackfill(
-    unqueuedCandidates.map((c) => c.instrumentId)
-  );
+  let eligibleIds: Set<string>;
+  try {
+    eligibleIds = await shouldEnqueueCandidateForKlineBackfill(
+      unqueuedCandidates.map((c) => c.instrumentId)
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(
+      `[KlineBackfill] Enqueue eligibility check failed (${msg}); candidates left unqueued, retry next cycle`
+    );
+    return;
+  }
 
   let added = 0;
   for (const c of unqueuedCandidates) {
@@ -5656,6 +5839,7 @@ interface InMemoryFormingCandle {
   q: number;
   a: number;
   source: 'MEXC';
+  quality: 'HEALTHY' | 'DEGRADED';
   updatedAtMs: number;
   updatedAtIso: string;
 }
@@ -6728,6 +6912,7 @@ function connectMexcKlineWs(): void {
         q,
         a,
         source: 'MEXC',
+        quality: failoverState === 'FALLBACK_ACTIVE' ? 'DEGRADED' : 'HEALTHY',
         updatedAtMs: nowMs,
         updatedAtIso: now.toISOString(),
       });
@@ -9586,6 +9771,7 @@ async function bootstrapCollector(): Promise<void> {
     }
 
     await refreshActiveInstrumentsCache();
+    await syncBinanceLiveSource('COLLECTOR_BOOTSTRAP');
     if (activeInstrumentsByMexcSymbol.size === 0) {
       await runMexcContractDiscovery();
     } else {
@@ -10021,12 +10207,7 @@ async function startServer() {
       row.is_primary_active = isMexcPrimary;
     }
 
-    // Apply immediately to live data (stub only)
-    if (primary === 'BINANCE') {
-      processBinanceLiveSourceStub('SWITCH_TO_BINANCE_PRIMARY', { previous: previousPrimary });
-    } else {
-      processBinanceLiveSourceStub('SWITCH_TO_MEXC_PRIMARY', { previous: previousPrimary });
-    }
+    await syncBinanceLiveSource(`MANUAL_PRIMARY_${primary}`);
 
     const logMsg = `Primary exchange switched from ${previousPrimary} to ${primary}. Gap retries reset.`;
     console.log(`[PrimaryExchange] ${logMsg}`);
@@ -10058,15 +10239,33 @@ async function startServer() {
 
   // Step 5.9.2c Outage simulation test switch (remove in 5.11)
   app.post('/api/v1/_test/simulate-outage', async (req, res) => {
-    const { on } = req.body || {};
+    const { on, backdateAnchorMs, dbTimeoutMs } = req.body || {};
     if (typeof on !== 'boolean') {
       return res.status(400).json({ error: 'Body must contain "on": boolean' });
+    }
+    if (backdateAnchorMs !== undefined) {
+      if (typeof backdateAnchorMs !== 'number' || !Number.isFinite(backdateAnchorMs) || backdateAnchorMs <= 0) {
+        return res.status(400).json({ error: 'backdateAnchorMs must be a positive epoch-ms number' });
+      }
+      testBackdateAnchorMs = on ? backdateAnchorMs : null;
+    } else if (!on) {
+      testBackdateAnchorMs = null;
+    }
+    if (dbTimeoutMs !== undefined) {
+      if (typeof dbTimeoutMs !== 'number' || !Number.isFinite(dbTimeoutMs) || dbTimeoutMs < 0) {
+        return res.status(400).json({ error: 'dbTimeoutMs must be a non-negative number of milliseconds' });
+      }
+      testDbConnectTimeoutRejectUntilMs = dbTimeoutMs > 0 ? Date.now() + dbTimeoutMs : null;
     }
     simulatedPrimaryOutage = on;
     await evaluateRealFailoverStateMachine();
     return res.json({
       simulatedOutage: simulatedPrimaryOutage,
       failoverState,
+      dbConnectTimeoutSimRemainingMs:
+        testDbConnectTimeoutRejectUntilMs === null
+          ? 0
+          : Math.max(0, testDbConnectTimeoutRejectUntilMs - Date.now()),
       testOnly: true,
     });
   });
@@ -10076,6 +10275,10 @@ async function startServer() {
     return res.json({
       simulatedOutage: simulatedPrimaryOutage,
       failoverState,
+      dbConnectTimeoutSimRemainingMs:
+        testDbConnectTimeoutRejectUntilMs === null
+          ? 0
+          : Math.max(0, testDbConnectTimeoutRejectUntilMs - Date.now()),
       testOnly: true,
     });
   });

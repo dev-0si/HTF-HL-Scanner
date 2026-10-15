@@ -885,13 +885,17 @@ A technically connected socket is not automatically healthy.
 
 ## 14.6 Failover trigger
 
-MEXC remains primary during partial failures.
+MEXC is the default primary exchange.
 
-Binance fallback activates only when:
+A manual switch (POST /api/v1/scanner/primary-exchange, persisted in scanner_settings, kept across restarts) lets the user change the primary exchange to BINANCE or back to MEXC. The primary is not fixed to MEXC. The manual switch is separate from the automatic failover, which stays in place. The manual switch changes live data and newly produced candles only; stored history is not rewritten or re-fetched (PRD 13.3, closed candles immutable). Candles produced while BINANCE is primary carry the new source value BINANCE; BINANCE_FALLBACK stays reserved for automatic failover values.
 
-> **All scanner-required MEXC timeframe streams are unavailable.**
+Automatic failover goes to the other exchange: with MEXC primary it fails over to Binance, with BINANCE primary it falls back to MEXC. The primary stays in place during partial failures. Failover activates only when:
 
-A single timeframe failure does not trigger global Binance failover.
+> **All scanner-required K-line streams of the current primary exchange are unavailable.**
+
+A single timeframe failure does not trigger global failover. Return to the original primary happens after a confirmation period (for example 60 s) plus a passed REST reconcile and continuity.
+
+Gap repair fetches missing candles from the current primary exchange only (MEXC or BINANCE, per the manual switch). The automatic failover never fills history holes: no cross-exchange filling, and BINANCE_FALLBACK is not used for repaired history. Repaired candles carry their real source (MEXC or BINANCE). Candles already stored are not replaced (PRD 13.3). Gaps the primary cannot return are recorded as unrecoverable with limited retries; if the primary is switched later, a gap can be retried against the new primary.
 
 ### Decision 3 and PRD 14.6 (addendum)
 
