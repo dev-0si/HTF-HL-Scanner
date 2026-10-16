@@ -9,6 +9,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { BinanceActivationController, clearInactiveBinanceTickers, isBinanceActivationEnabled, shouldWriteBinanceLiveData } from './binanceActivation';
 import { BinanceKlineStreamRunner, filterEligibleBinanceKlineInstruments } from './binanceKlines';
 import { BinanceProviderHealthWriter, SqlBinanceHealthPersistence } from './binanceHealth';
+import { isGapRepairCandidateEligible, selectGapRepairSource } from './gapRepairPolicy';
 import {
   BinanceDepthStreamRunner,
   BinancePriceStreamRunner,
@@ -4839,7 +4840,22 @@ async function repairEligibleCandleGaps(
   deps?: RepairGapDeps
 ): Promise<GapRepairRunResult> {
   const db = deps?.client ?? options?.deps?.client ?? pool;
-  const fetcher = deps?.fetchBars ?? options?.deps?.fetchBars ?? fetchMexcKlinePage;
+  if (selectGapRepairSource(currentPrimaryExchange, resolveActiveBinanceSource()) === null) {
+    return {
+      eligibleGapsCount: 0,
+      skippedNotEligibleCount: 0,
+      attemptedGapsCount: 0,
+      repairedGapsCount: 0,
+      unrecoverableGapsCount: 0,
+      stillOpenGapsCount: 0,
+      candlesInsertedTotal: 0,
+      rebuiltDerivedInstrumentCount: 0,
+      stoppedOn429: false,
+      gapDetails: [],
+    };
+  }
+  const injectedFetcher = deps?.fetchBars ?? options?.deps?.fetchBars;
+  const repairSource = currentPrimaryExchange;
   const ignoreSpacing = options?.ignoreSpacing ?? options?.force ?? false;
   const targetTf = options?.timeframe;
   const targetInstrumentId = options?.instrumentId;
@@ -4927,28 +4943,74 @@ async function repairEligibleCandleGaps(
   const gapDetails: GapRepairRunResult['gapDetails'] = [];
 
   for (const gap of eligibleGaps) {
-    attemptedCount += 1;
-
-    let mexcSymbol: string | null = null;
-    for (const meta of activeInstrumentsByMexcSymbol.values()) {
-      if (meta.instrumentId === gap.instrument_id) {
-        mexcSymbol = meta.mexcSymbol;
-        break;
-      }
-    }
-    if (!mexcSymbol) {
-      const instRow = await db.query<{ mexc_symbol: string }>(
-        `SELECT mexc_symbol FROM instruments WHERE instrument_id = $1`,
+    let repairSymbol: string | null = null;
+    if (repairSource === 'BINANCE') {
+      const instRow = await db.query<{ binance_symbol: string | null }>(
+        `SELECT binance_symbol FROM instruments WHERE instrument_id = $1`,
         [gap.instrument_id]
       );
-      mexcSymbol = instRow.rows[0]?.mexc_symbol ?? null;
+      repairSymbol = instRow.rows[0]?.binance_symbol ?? null;
+      if (!repairSymbol) {
+        skippedNotEligible += 1;
+        continue;
+      }
+
+      const borderRes = await db.query<{
+        before_source: string | null;
+        after_source: string | null;
+      }>(
+        `SELECT
+           (SELECT source FROM candles
+            WHERE instrument_id = $1 AND timeframe = $2
+              AND candle_open_time = $3::timestamptz - CASE $2
+                WHEN '4H' THEN INTERVAL '4 hours'
+                WHEN 'D' THEN INTERVAL '1 day'
+                WHEN 'W' THEN INTERVAL '7 days'
+                WHEN 'M' THEN INTERVAL '1 month' END
+              AND is_completed = TRUE) AS before_source,
+           (SELECT source FROM candles
+            WHERE instrument_id = $1 AND timeframe = $2
+              AND candle_open_time = $4::timestamptz + CASE $2
+                WHEN '4H' THEN INTERVAL '4 hours'
+                WHEN 'D' THEN INTERVAL '1 day'
+                WHEN 'W' THEN INTERVAL '7 days'
+                WHEN 'M' THEN INTERVAL '1 month' END
+              AND is_completed = TRUE) AS after_source`,
+        [gap.instrument_id, gap.timeframe, gap.gap_start_open_time, gap.gap_end_open_time]
+      );
+      const borders = borderRes.rows[0];
+      if (!isGapRepairCandidateEligible(
+        repairSource,
+        resolveActiveBinanceSource(),
+        repairSymbol,
+        borders?.before_source ?? null,
+        borders?.after_source ?? null,
+      )) {
+        skippedNotEligible += 1;
+        continue;
+      }
+    } else {
+      for (const meta of activeInstrumentsByMexcSymbol.values()) {
+        if (meta.instrumentId === gap.instrument_id) {
+          repairSymbol = meta.mexcSymbol;
+          break;
+        }
+      }
+      if (!repairSymbol) {
+        const instRow = await db.query<{ mexc_symbol: string }>(
+          `SELECT mexc_symbol FROM instruments WHERE instrument_id = $1`,
+          [gap.instrument_id]
+        );
+        repairSymbol = instRow.rows[0]?.mexc_symbol ?? null;
+      }
     }
 
-    if (!mexcSymbol) {
+    if (repairSource === 'MEXC') attemptedCount += 1;
+    if (!repairSymbol) {
       const nextAttemptCount = gap.repair_attempt_count + 1;
       const isUnrecoverable = nextAttemptCount >= GAP_REPAIR_MAX_ATTEMPTS;
       const nextStatus = isUnrecoverable ? 'UNRECOVERABLE' : 'OPEN';
-      const notes = `MEXC symbol not found for instrument ${gap.instrument_id}`;
+      const notes = `${repairSource} symbol not found for instrument ${gap.instrument_id}`;
       await db.query(
         `
           UPDATE candle_gaps
@@ -4956,12 +5018,12 @@ async function repairEligibleCandleGaps(
             status = $1::varchar(16),
             repair_attempt_count = $2::integer,
             last_attempt_at = NOW(),
-            last_attempt_exchange = 'MEXC',
+            last_attempt_exchange = $5::varchar(16),
             notes = $3::text,
             updated_at = NOW()
           WHERE gap_id = $4::bigint
         `,
-        [nextStatus, nextAttemptCount, notes, gap.gap_id]
+        [nextStatus, nextAttemptCount, notes, gap.gap_id, repairSource]
       );
       if (isUnrecoverable) unrecoverableCount += 1;
       else stillOpenCount += 1;
@@ -4978,6 +5040,8 @@ async function repairEligibleCandleGaps(
       continue;
     }
 
+    if (repairSource === 'BINANCE') attemptedCount += 1;
+
     const gapStartMs = new Date(gap.gap_start_open_time).getTime();
     const gapEndMs = new Date(gap.gap_end_open_time).getTime();
     const startSec = Math.floor(gapStartMs / 1000);
@@ -4987,7 +5051,11 @@ async function repairEligibleCandleGaps(
     let fetchError: string | null = null;
 
     try {
-      bars = await fetcher(mexcSymbol, gap.timeframe, startSec, endSec);
+      bars = injectedFetcher
+        ? await injectedFetcher(repairSymbol, gap.timeframe, startSec, endSec)
+        : repairSource === 'BINANCE'
+          ? await fetchBinanceKlinePage(repairSymbol, gap.timeframe, startSec * 1000, endSec * 1000)
+          : await fetchMexcKlinePage(repairSymbol, gap.timeframe, startSec, endSec);
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       fetchError = errMsg;
@@ -4999,7 +5067,9 @@ async function repairEligibleCandleGaps(
 
     // C4 Rule 1: A fetch that returns null (error) is NOT counted as an attempt
     if (bars === null) {
-      const notes = fetchError ? `Fetch error: ${fetchError}` : 'Fetch returned null (error)';
+      const notes = repairSource === 'MEXC'
+        ? (fetchError ? `Fetch error: ${fetchError}` : 'Fetch returned null (error)')
+        : (fetchError ? `BINANCE fetch error: ${fetchError}` : 'BINANCE fetch returned null (error)');
       await db.query(
         `
           UPDATE candle_gaps
@@ -5063,7 +5133,7 @@ async function repairEligibleCandleGaps(
               is_reference_candle,
               source
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, TRUE, FALSE, 'MEXC')
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, TRUE, FALSE, $11)
             ON CONFLICT (instrument_id, timeframe, candle_open_time) DO NOTHING
             RETURNING candle_id;
           `,
@@ -5078,6 +5148,7 @@ async function repairEligibleCandleGaps(
             b.closePrice,
             b.volumeContracts,
             b.turnoverUsd,
+            repairSource,
           ]
         );
         if (insRes.rows.length > 0) {
@@ -5110,7 +5181,9 @@ async function repairEligibleCandleGaps(
 
     if (isFullyRepaired) {
       nextStatus = 'REPAIRED';
-      notes = `Fully repaired: inserted ${insertedForThisGap}/${gap.missing_candle_count} candles`;
+      notes = repairSource === 'MEXC'
+        ? `Fully repaired: inserted ${insertedForThisGap}/${gap.missing_candle_count} candles`
+        : `BINANCE fully repaired: inserted ${insertedForThisGap}/${gap.missing_candle_count} candles`;
       repairedCount += 1;
       await db.query(
         `
@@ -5119,19 +5192,21 @@ async function repairEligibleCandleGaps(
             status = 'REPAIRED',
             repair_attempt_count = $1::integer,
             last_attempt_at = NOW(),
-            last_attempt_exchange = 'MEXC',
+            last_attempt_exchange = $4::varchar(16),
             repaired_at = NOW(),
-            repair_source = 'MEXC',
+            repair_source = $4::varchar(32),
             notes = $2::text,
             updated_at = NOW()
           WHERE gap_id = $3::bigint
         `,
-        [nextAttemptCount, notes, gap.gap_id]
+        [nextAttemptCount, notes, gap.gap_id, repairSource]
       );
     } else if (isPartialRepaired) {
       // C4 Rule 3: a partly filled gap row is closed REPAIRED with notes 'partial: n of m filled' and the remaining runs become new rows with 0 attempts
       nextStatus = 'REPAIRED';
-      notes = `partial: ${insertedForThisGap} of ${gap.missing_candle_count} filled`;
+      notes = repairSource === 'MEXC'
+        ? `partial: ${insertedForThisGap} of ${gap.missing_candle_count} filled`
+        : `BINANCE partial: ${insertedForThisGap} of ${gap.missing_candle_count} filled`;
       repairedCount += 1;
       await db.query(
         `
@@ -5140,20 +5215,20 @@ async function repairEligibleCandleGaps(
             status = 'REPAIRED',
             repair_attempt_count = $1::integer,
             last_attempt_at = NOW(),
-            last_attempt_exchange = 'MEXC',
+            last_attempt_exchange = $4::varchar(16),
             repaired_at = NOW(),
-            repair_source = 'MEXC',
+            repair_source = $4::varchar(32),
             notes = $2::text,
             updated_at = NOW()
           WHERE gap_id = $3::bigint
         `,
-        [nextAttemptCount, notes, gap.gap_id]
+        [nextAttemptCount, notes, gap.gap_id, repairSource]
       );
       // Detect remaining gap runs and insert new rows with 0 attempts
       await detectTrackedCandleGaps(db, gap.instrument_id);
     } else if (isExhausted) {
       nextStatus = 'UNRECOVERABLE';
-      notes = `MEXC returned 0 candles in gap window; max attempts reached (${nextAttemptCount}/${GAP_REPAIR_MAX_ATTEMPTS})`;
+      notes = `${repairSource} returned 0 candles in gap window; max attempts reached (${nextAttemptCount}/${GAP_REPAIR_MAX_ATTEMPTS})`;
       unrecoverableCount += 1;
       await db.query(
         `
@@ -5162,16 +5237,17 @@ async function repairEligibleCandleGaps(
             status = 'UNRECOVERABLE',
             repair_attempt_count = $1::integer,
             last_attempt_at = NOW(),
-            last_attempt_exchange = 'MEXC',
+            last_attempt_exchange = $4::varchar(16),
+            repair_source = CASE WHEN $4::varchar(32) = 'BINANCE' THEN $4::varchar(32) ELSE repair_source END,
             notes = $2::text,
             updated_at = NOW()
           WHERE gap_id = $3::bigint
         `,
-        [nextAttemptCount, notes, gap.gap_id]
+        [nextAttemptCount, notes, gap.gap_id, repairSource]
       );
     } else {
       nextStatus = 'OPEN';
-      notes = `MEXC returned 0 candles in gap window (attempt ${nextAttemptCount}/${GAP_REPAIR_MAX_ATTEMPTS})`;
+      notes = `${repairSource} returned 0 candles in gap window (attempt ${nextAttemptCount}/${GAP_REPAIR_MAX_ATTEMPTS})`;
       stillOpenCount += 1;
       await db.query(
         `
@@ -5180,12 +5256,13 @@ async function repairEligibleCandleGaps(
             status = 'OPEN',
             repair_attempt_count = $1::integer,
             last_attempt_at = NOW(),
-            last_attempt_exchange = 'MEXC',
+            last_attempt_exchange = $4::varchar(16),
+            repair_source = CASE WHEN $4::varchar(32) = 'BINANCE' THEN $4::varchar(32) ELSE repair_source END,
             notes = $2::text,
             updated_at = NOW()
           WHERE gap_id = $3::bigint
         `,
-        [nextAttemptCount, notes, gap.gap_id]
+        [nextAttemptCount, notes, gap.gap_id, repairSource]
       );
     }
 
@@ -5256,8 +5333,9 @@ async function runGapReconciliation(options?: {
   repair: GapRepairRunResult;
   skippedReason?: string;
 }> {
-  if (currentPrimaryExchange === 'BINANCE') {
-    const skippedReason = 'skipped: Binance repair not available yet';
+  const repairSource = selectGapRepairSource(currentPrimaryExchange, resolveActiveBinanceSource());
+  if (repairSource === null) {
+    const skippedReason = 'skipped: BINANCE_FALLBACK does not repair gaps';
     console.log(`[GapReconcile] ${skippedReason}`);
     appendCollectorLog('GAP_RECONCILE_SKIPPED', skippedReason);
     return {

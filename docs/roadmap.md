@@ -119,6 +119,7 @@ Goal: real Binance live data (K-lines, price, depth) with the same health states
     - [x] 5.9W.2f.2 Price updates to inMemoryTickers and Binance candle upserts — LOCKED (simulated pass), commit 14fde84
       - OI decision a (null OI fails OI route, Binance can qualify by turnover); candle upsert is same-source-only. candles.source exists in db/schema.sql (VARCHAR(32) NOT NULL, no default); no separate migration found.
     - [ ] 5.9W.2f.3 Primary-aware gap repair
+      - Binance primary repairs only BINANCE-bordered gaps with BINANCE source; fallback and unowned gaps stay untouched; MEXC repair behavior remains unchanged.
     - [ ] 5.9W.2f.4 Verification
 - [ ] 5.9W.3 Testing
 - [ ] 5.9W.4 Review and lock
