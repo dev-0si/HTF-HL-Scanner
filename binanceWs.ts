@@ -752,6 +752,7 @@ export type BinancePriceLogger = (message: string) => void;
 export interface BinancePriceRunnerOptions {
   logger?: BinancePriceLogger;
   onRawFrame?: (frame: unknown) => void;
+  onTicker?: (ticker: BinancePriceTicker) => void;
 }
 
 /**
@@ -870,6 +871,7 @@ export class BinancePriceStreamRunner {
       updatedAtIso: new Date(nowMs).toISOString(),
     };
     this.tickers.set(parsed.symbol, ticker);
+    this.options.onTicker?.(ticker);
     this.log(
       `price ${parsed.symbol} c=${parsed.lastPrice} v=${parsed.volume24} q=${parsed.amount24} holdVol=null source=${source} quality=${quality}`
     );

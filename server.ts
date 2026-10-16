@@ -6,7 +6,7 @@ import path from 'path';
 import { Pool, PoolClient } from 'pg';
 import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
-import { BinanceActivationController, isBinanceActivationEnabled } from './binanceActivation';
+import { BinanceActivationController, clearInactiveBinanceTickers, isBinanceActivationEnabled, shouldWriteBinanceLiveData } from './binanceActivation';
 import { BinanceKlineStreamRunner, filterEligibleBinanceKlineInstruments } from './binanceKlines';
 import { BinanceProviderHealthWriter, SqlBinanceHealthPersistence } from './binanceHealth';
 import {
@@ -48,8 +48,36 @@ const pool = new Pool({
 });
 const BINANCE_RUNNERS_ENABLED = isBinanceActivationEnabled(process.env.BINANCE_RUNNERS_ENABLED);
 const binanceHealthWriter = new BinanceProviderHealthWriter(new SqlBinanceHealthPersistence(pool));
-const binanceKlineRunner = new BinanceKlineStreamRunner();
-const binancePriceRunner = new BinancePriceStreamRunner();
+const binanceKlineRunner = new BinanceKlineStreamRunner({
+  onCloseConfirmed: async (close) => {
+    if (!shouldWriteBinanceLiveData(BINANCE_RUNNERS_ENABLED, binanceActivationController.activeSource, close.source)) return;
+    await upsertConfirmedClosedCandleInTransaction(
+      close.instrumentId,
+      close.timeframe,
+      close.openTimeMs,
+      close.closeTimeMs,
+      close.restBar,
+      close.source,
+    );
+  },
+});
+const binancePriceRunner = new BinancePriceStreamRunner({
+  onTicker: (ticker) => {
+    if (!shouldWriteBinanceLiveData(BINANCE_RUNNERS_ENABLED, binanceActivationController.activeSource, ticker.source)) return;
+    const meta = Array.from(activeInstrumentsByMexcSymbol.values()).find((item) => item.instrumentId === ticker.instrumentId);
+    if (!meta) return;
+    inMemoryTickers.set(ticker.instrumentId, {
+      instrumentId: ticker.instrumentId,
+      mexcSymbol: meta.mexcSymbol,
+      lastPrice: ticker.lastPrice,
+      volume24: ticker.volume24,
+      amount24: ticker.amount24,
+      holdVol: null,
+      source: ticker.source,
+      updatedAt: new Date(ticker.updatedAtMs),
+    });
+  },
+});
 const binanceDepthRunner = new BinanceDepthStreamRunner();
 const binanceActivationController = new BinanceActivationController(
   BINANCE_RUNNERS_ENABLED,
@@ -366,6 +394,7 @@ interface InMemoryTickerState {
   volume24: number;
   amount24: number;
   holdVol: number | null;
+  source: 'MEXC' | 'BINANCE' | 'BINANCE_FALLBACK';
   updatedAt: Date;
 }
 
@@ -634,6 +663,7 @@ async function syncBinanceLiveSource(action: string): Promise<void> {
   const nextSource = resolveActiveBinanceSource();
   try {
     await binanceActivationController.transition(nextSource);
+    clearInactiveBinanceTickers(inMemoryTickers, nextSource);
     console.log(`[BinanceLive] action=${action} source=${nextSource ?? 'INACTIVE'}`);
   } catch (error) {
     console.error('[BinanceLive] activation transition failed:', error);
@@ -1939,6 +1969,7 @@ function ingestMexcTickerItem(item: MexcTickerItem, now: Date): boolean {
     volume24,
     amount24,
     holdVol,
+    source: 'MEXC',
     updatedAt: now,
   });
 
@@ -6272,7 +6303,8 @@ async function upsertConfirmedClosedCandleInTransaction(
     c: number;
     q: number | null;
     a: number | null;
-  }
+  },
+  source: 'MEXC' | 'BINANCE' | 'BINANCE_FALLBACK' = 'MEXC'
 ): Promise<void> {
   const client = await pool.connect();
   try {
@@ -6311,7 +6343,7 @@ async function upsertConfirmedClosedCandleInTransaction(
           $10::numeric,
           TRUE,
           FALSE,
-          'MEXC',
+          $11::varchar(32),
           FALSE,
           NOW()
         )
@@ -6339,6 +6371,7 @@ async function upsertConfirmedClosedCandleInTransaction(
         bar.c,
         bar.q,
         bar.a,
+        source,
       ]
     );
 

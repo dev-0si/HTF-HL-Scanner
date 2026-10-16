@@ -308,8 +308,21 @@ export type BinanceKlineLogger = (message: string) => void;
 export interface BinanceKlineRunnerOptions {
   logger?: BinanceKlineLogger;
   onRawFrame?: (frame: unknown) => void;
+  onCloseConfirmed?: (close: BinanceKlineConfirmedClose) => void | Promise<void>;
   // Overrides the mirrored 30 s minimum delay (used by tests with past boundaries).
   restConfirmMinDelayMs?: number;
+}
+
+export interface BinanceKlineConfirmedClose {
+  symbol: string;
+  instrumentId: string;
+  timeframe: BinanceKlineTimeframe;
+  interval: string;
+  openTimeMs: number;
+  closeTimeMs: number;
+  source: BinanceKlineSource;
+  restBar: { o: number; h: number; l: number; c: number; q: number; a: number };
+  mismatchFields: string;
 }
 
 /**
@@ -438,6 +451,7 @@ export class BinanceKlineStreamRunner {
       }
       // Close detected when t advances (mirror server.ts:6765-6817)
       if (parsed.tSec > existing.tSec) {
+        this.log(`KLINE_CLOSE_DETECTED ${parsed.symbol} ${parsed.interval} old_t=${existing.tSec} new_t=${parsed.tSec} x=${parsed.isClosed}`);
         this.queueCloseConfirmation({
           symbol: parsed.symbol,
           instrumentId: instrument.instrumentId,
@@ -549,7 +563,7 @@ export class BinanceKlineStreamRunner {
             }
             if (mismatches.length > 0) {
               this.log(
-                `KLINE_CLOSE_REST_MISMATCH ${task.symbol} ${task.interval} (t=${task.oldTSec}): REST wins over WS push. diffs=${mismatches.join(';')}`
+                `KLINE_CLOSE_REST_MISMATCH ${task.symbol} timeframe=${task.timeframe} interval=${task.interval} openTime=${new Date(task.oldTSec * 1000).toISOString()}: REST wins over WS push. diffs=${mismatches.join(';')}`
               );
             }
 
@@ -561,6 +575,17 @@ export class BinanceKlineStreamRunner {
             this.log(
               `KLINE_CLOSE_REST_CONFIRMED ${task.symbol} ${task.interval} t=${task.oldTSec} restClose=${restBar.c} restQ=${restBar.q} restA=${restBar.a} mismatches=${mismatches.length} (DB upsert wired in 5.9W.2f)`
             );
+            await this.options.onCloseConfirmed?.({
+              symbol: task.symbol,
+              instrumentId: task.instrumentId,
+              timeframe: task.timeframe,
+              interval: task.interval,
+              openTimeMs: task.oldTSec * 1000,
+              closeTimeMs: boundaryMs,
+              source: this.sourceResolver(),
+              restBar,
+              mismatchFields: mismatches.length > 0 ? mismatches.join(';') : 'none',
+            });
             return;
           } catch (err) {
             lastError = err instanceof Error ? err.message : String(err);

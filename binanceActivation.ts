@@ -12,6 +12,26 @@ export function isBinanceActivationEnabled(value: string | undefined): boolean {
   return value?.trim().toLowerCase() === 'true';
 }
 
+export type BinanceLiveSource = 'BINANCE' | 'BINANCE_FALLBACK' | null;
+
+export function shouldWriteBinanceLiveData(
+  enabled: boolean,
+  activeSource: BinanceLiveSource,
+  eventSource: Exclude<BinanceLiveSource, null>
+): boolean {
+  return enabled && activeSource !== null && activeSource === eventSource;
+}
+
+export function clearInactiveBinanceTickers<T extends { source: string }>(
+  tickers: Map<string, T>,
+  activeSource: BinanceLiveSource
+): void {
+  if (activeSource !== null) return;
+  for (const [key, ticker] of tickers) {
+    if (ticker.source === 'BINANCE' || ticker.source === 'BINANCE_FALLBACK') tickers.delete(key);
+  }
+}
+
 export class BinanceActivationController {
   private source: BinanceActiveSource | null = null;
 
