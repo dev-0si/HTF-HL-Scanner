@@ -116,7 +116,8 @@ Goal: real Binance live data (K-lines, price, depth) with the same health states
   - [ ] 5.9W.2f Replace the Binance stub and wire primary/failover behavior (decision 17)
     - [x] 5.9W.2f.1 Runner activation, source resolvers, and BINANCE provider_health flags — LOCKED (simulated pass), commit fcac39c
       - Parked: 2a T1 and 2c T5 pacing flakes; one silent depth stream reconnects the shared connection after 2.5 s (designed, unproven live); real Binance behavior; DB-backed 2e; production host reach to Binance.
-    - [ ] 5.9W.2f.2 Price updates to inMemoryTickers and Binance candle upserts
+    - [x] 5.9W.2f.2 Price updates to inMemoryTickers and Binance candle upserts — LOCKED (simulated pass), commit 14fde84
+      - OI decision a (null OI fails OI route, Binance can qualify by turnover); candle upsert is same-source-only. candles.source exists in db/schema.sql (VARCHAR(32) NOT NULL, no default); no separate migration found.
     - [ ] 5.9W.2f.3 Primary-aware gap repair
     - [ ] 5.9W.2f.4 Verification
 - [ ] 5.9W.3 Testing

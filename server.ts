@@ -6358,6 +6358,7 @@ async function upsertConfirmedClosedCandleInTransaction(
           is_completed = TRUE,
           source = EXCLUDED.source,
           updated_at = NOW()
+        WHERE candles.source = EXCLUDED.source
         RETURNING candle_id::text AS candle_id
       `,
       [
