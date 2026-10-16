@@ -118,10 +118,11 @@ Goal: real Binance live data (K-lines, price, depth) with the same health states
       - Parked: 2a T1 and 2c T5 pacing flakes; one silent depth stream reconnects the shared connection after 2.5 s (designed, unproven live); real Binance behavior; DB-backed 2e; production host reach to Binance.
     - [x] 5.9W.2f.2 Price updates to inMemoryTickers and Binance candle upserts — LOCKED (simulated pass), commit 14fde84
       - OI decision a (null OI fails OI route, Binance can qualify by turnover); candle upsert is same-source-only. candles.source exists in db/schema.sql (VARCHAR(32) NOT NULL, no default); no separate migration found.
-    - [ ] 5.9W.2f.3 Primary-aware gap repair
+    - [x] 5.9W.2f.3 Primary-aware gap repair — LOCKED; commits c5d2468, 8a8a9d8, f8677f8
       - Binance primary repairs only BINANCE-bordered gaps with BINANCE source; fallback and unowned gaps stay untouched; MEXC repair behavior remains unchanged.
       - Backfill runs only on MEXC primary, never fetches Binance fallback, skips first-push catch-up under Binance primary/fallback, uses same-source-only upserts, and emits derived candles only for uniform MEXC/BINANCE bases (fallback label retained).
     - [ ] 5.9W.2f.4 Verification
+      - Parked: hardcoded "MEXC" at src/components/EventDetailDrawer.tsx:381.
 - [ ] 5.9W.3 Testing
 - [ ] 5.9W.4 Review and lock
 (Subphase breakdown to be confirmed with the user.)
