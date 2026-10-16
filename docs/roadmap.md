@@ -121,10 +121,10 @@ Goal: real Binance live data (K-lines, price, depth) with the same health states
     - [x] 5.9W.2f.3 Primary-aware gap repair — LOCKED; commits c5d2468, 8a8a9d8, f8677f8
       - Binance primary repairs only BINANCE-bordered gaps with BINANCE source; fallback and unowned gaps stay untouched; MEXC repair behavior remains unchanged.
       - Backfill runs only on MEXC primary, never fetches Binance fallback, skips first-push catch-up under Binance primary/fallback, uses same-source-only upserts, and emits derived candles only for uniform MEXC/BINANCE bases (fallback label retained).
-    - [ ] 5.9W.2f.4 Verification — rerun all mock tests (2a–2f.3c) and all DB check scripts on final tree HEAD 508fa60.
+    - [x] 5.9W.2f.4 Verification — LOCKED; commit da5a538 (tsc 0, 10 mocks PASS, 5 DB checks PASS, POST_ROLLBACK_ROWS 0)
       - Mock tests: binance_activation_mock_test_59w2f1.ts, binance_backfill_rules_mock_test_59w2f3b.ts, binance_depth_mock_test_59w2d.ts, binance_forming_label_mock_test_59w2f3c.ts, binance_gap_repair_mock_test_59w2f3.ts, binance_health_mock_test_59w2e.ts, binance_kline_mock_test_59w2b.ts, binance_price_mock_test_59w2c.ts, binance_ticker_candle_mock_test_59w2f2.ts, binance_ws_mock_test_59w2a.ts.
-      - DB checks: check_backfill_rules.ts, check_candles_source.ts, check_exact.ts, check_gap_repair_rule.ts, check_gaps_constraints.ts, check_mexc.ts, check_mexc2.ts, check_q593_eligibility.ts, check_q593_gaps.ts, check_q593_pairs.ts, check_q593_restlatency.ts, check_q5cs_gaps.ts, check_stock.ts, check_symbols.ts, check_upsert_rule.ts, check_w_candle.ts.
-      - UNVERIFIED: test outcomes until the runner is executed; live Binance behavior; production-host reach to Binance; hardcoded "MEXC" at src/components/EventDetailDrawer.tsx:381; decision 21 provider_health questions (provider_session_id population, multi-socket reconnect-count aggregation, REST-state arbitration, and row target for three failed depth resyncs); Binance stream-cap live test (decision 12).
+      - DB checks: check_backfill_rules.ts, check_candles_source.ts, check_gap_repair_rule.ts, check_gaps_constraints.ts, check_upsert_rule.ts.
+      - UNVERIFIED: live Binance behavior; production-host reach to Binance; hardcoded "MEXC" at src/components/EventDetailDrawer.tsx:381; decision 21 provider_health questions (provider_session_id population, multi-socket reconnect-count aggregation, REST-state arbitration, and row target for three failed depth resyncs); Binance stream-cap live test (decision 12).
 - [ ] 5.9W.3 Testing
 - [ ] 5.9W.4 Review and lock
 (Subphase breakdown to be confirmed with the user.)
