@@ -114,7 +114,8 @@ Goal: real Binance live data (K-lines, price, depth) with the same health states
   - [ ] 5.9W.2e BINANCE provider_health rows (decision 21): same 10 MEXC component keys/timeframes; derived 3M/6M/1Y follow M; REST covers kline close confirmation + depth snapshots. Create on first activation; default OFF writes/creates nothing. HEALTHY / DEGRADED / UNAVAILABLE; stale => DEGRADED; 5 socket failures or 3 failed depth resyncs => UNAVAILABLE; recovery => HEALTHY. Feed reconnect_count, error_reason, last_usable_event_at from manager/runner; write on state transitions or counter changes. Primary/fallback flags remain schema defaults until 2f; no schema change. UNVERIFIED: provider_session_id population, multi-socket reconnect-count aggregation, REST-state arbitration, and row target for 3 failed resyncs. No live primary/failover wiring (2f).
   - [ ] 5.9W.2g Stream-cap live test (re-check the 1024 vs 200 Binance doc conflict with a real subscribe test)
   - [ ] 5.9W.2f Replace the Binance stub and wire primary/failover behavior (decision 17)
-    - [ ] 5.9W.2f.1 Runner activation, source resolvers, and BINANCE provider_health flags
+    - [x] 5.9W.2f.1 Runner activation, source resolvers, and BINANCE provider_health flags — LOCKED (simulated pass), commit fcac39c
+      - Parked: 2a T1 and 2c T5 pacing flakes; one silent depth stream reconnects the shared connection after 2.5 s (designed, unproven live); real Binance behavior; DB-backed 2e; production host reach to Binance.
     - [ ] 5.9W.2f.2 Price updates to inMemoryTickers and Binance candle upserts
     - [ ] 5.9W.2f.3 Primary-aware gap repair
     - [ ] 5.9W.2f.4 Verification
