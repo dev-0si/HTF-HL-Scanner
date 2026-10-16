@@ -227,9 +227,27 @@ async function main(): Promise<void> {
   await send('STALEUSDT', depthFrame('STALEUSDT', 2001, 2002, 0, [['10', '1']], [['11', '1']]));
   await waitFor('stale degradation and reconnect', () => logs.some((line) => line.includes('depth stale STALEUSDT')) && mockStats.connections >= 2, 8000);
   log(`[6 stale] DEGRADED + reconnect observed connections=${mockStats.connections}`);
+  const connsAtStale = mockStats.connections;
+  const genAtStale = latestSocketGeneration;
+  const failCallsAtStale = restCalls.get('FAILUSDT') ?? 0;
 
   const failBaseline = depthFrame('FAILUSDT', 3001, 3002, 0, [['20', '1']], [['21', '1']]);
   const failIngestCount = ingestedFrames.get('FAILUSDT')?.count ?? 0;
+  await waitFor(
+    'fresh reconnect for FAILUSDT snapshot and SUBSCRIBE',
+    () => {
+      const failSocket = sockets.get('FAILUSDT');
+      const failCalls = restCalls.get('FAILUSDT') ?? 0;
+      return mockStats.connections > connsAtStale
+        && latestSocketGeneration > genAtStale
+        && failCalls > failCallsAtStale
+        && runner.getBook('FAILUSDT')?.lastUpdateId === 1000 + failCalls
+        && !!failSocket
+        && failSocket.readyState === WebSocket.OPEN
+        && subscriptionGenerations.get('FAILUSDT') === latestSocketGeneration;
+    },
+    8000,
+  );
   await send('FAILUSDT', failBaseline);
   await waitForIngestedFrame('FAILUSDT', failIngestCount, 3002, () => runner.getBook('FAILUSDT'));
   restFailures.add('FAILUSDT');
