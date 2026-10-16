@@ -127,7 +127,7 @@ Goal: real Binance live data (K-lines, price, depth) with the same health states
       - UNVERIFIED: live Binance behavior; production-host reach to Binance; hardcoded "MEXC" at src/components/EventDetailDrawer.tsx:381; decision 21 provider_health questions (provider_session_id population, multi-socket reconnect-count aggregation, REST-state arbitration, and row target for three failed depth resyncs); Binance stream-cap live test (decision 12).
 - [ ] 5.9W.3 Testing
   - [ ] 5.9W.3.1 Audit 11 excluded check_*.ts scripts, then add safe scripts to runner
-    - Audit done; Codex reports all 11 READ-ONLY, UNVERIFIED (user spot-check pending); runner addition pending.
+    - Audit reviewed: Codex grep output seen by user; raw spot-check pending; 3 DB count scripts added as INFO-only; 8 REST scripts stay out as manual diagnostics.
   - [ ] 5.9W.3.2 Live DB-backed 2e (rolled-back)
   - [ ] 5.9W.3.3 Test ABORT_RETURN and RETURN_BLOCKED
   - [ ] 5.9W.3.4 Fix 2a T1 and 2c T5 pacing flakes
