@@ -20,6 +20,17 @@ export function resolveDerivedCandleSource(
   return hasBinance ? 'BINANCE' : 'MEXC';
 }
 
+export function resolveDerivedFormingCandleSource(
+  sources: readonly ('MEXC' | 'BINANCE' | 'BINANCE_FALLBACK')[],
+): 'MEXC' | 'BINANCE' | 'BINANCE_FALLBACK' | 'MIXED' | null {
+  if (sources.length === 0) return null;
+  if (sources.includes('BINANCE_FALLBACK')) return 'BINANCE_FALLBACK';
+  const hasMexc = sources.includes('MEXC');
+  const hasBinance = sources.includes('BINANCE');
+  if (hasMexc && hasBinance) return 'MIXED';
+  return hasBinance ? 'BINANCE' : 'MEXC';
+}
+
 export function selectGapRepairSource(
   primary: GapRepairPrimary,
   activeSource: GapRepairActiveSource,

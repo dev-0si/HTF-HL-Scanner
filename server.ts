@@ -12,6 +12,7 @@ import { BinanceProviderHealthWriter, SqlBinanceHealthPersistence } from './bina
 import {
   isGapRepairCandidateEligible,
   resolveDerivedCandleSource,
+  resolveDerivedFormingCandleSource,
   selectBackfillSource,
   selectGapRepairSource,
 } from './gapRepairPolicy';
@@ -6003,7 +6004,7 @@ interface DerivedFormingRollupResult {
   completedMonthsCount: number;
   requiredMonthsCount: number;
   liveMonthIncluded: boolean;
-  source: 'MEXC' | 'BINANCE_FALLBACK' | null;
+  source: 'MEXC' | 'BINANCE' | 'BINANCE_FALLBACK' | 'MIXED' | null;
 }
 
 const DIRECT_KLINE_COMPONENTS: ReadonlyArray<{
@@ -7090,7 +7091,7 @@ async function computeLiveDerivedFormingCandles(
     closePrice: Number(r.close_price),
     volumeContracts: r.volume_contracts !== null ? Number(r.volume_contracts) : null,
     turnoverUsd: r.turnover_usd !== null ? Number(r.turnover_usd) : null,
-    source: r.source === 'BINANCE_FALLBACK' ? 'BINANCE_FALLBACK' : 'MEXC',
+    source: r.source as StoredMonthlyCandleRow['source'],
   }));
 
   const firstStoredMOpenMs = storedBars.length > 0 ? storedBars[0].openMs : null;
@@ -7217,8 +7218,6 @@ async function computeLiveDerivedFormingCandles(
     let hasAllVols = true;
     let turnoverSum = 0;
     let hasAllTurnovers = true;
-    let hasBinance = false;
-
     for (const part of allParts) {
       if (part.highPrice > highPrice) highPrice = part.highPrice;
       if (part.lowPrice < lowPrice) lowPrice = part.lowPrice;
@@ -7232,10 +7231,9 @@ async function computeLiveDerivedFormingCandles(
       } else {
         hasAllTurnovers = false;
       }
-      if (part.source === 'BINANCE_FALLBACK') {
-        hasBinance = true;
-      }
     }
+
+    const source = resolveDerivedFormingCandleSource(allParts.map((part) => part.source));
 
     out[cfg.tf] = {
       timeframe: cfg.tf,
@@ -7252,7 +7250,7 @@ async function computeLiveDerivedFormingCandles(
       completedMonthsCount: constituentBars.length,
       requiredMonthsCount: cfg.spanMonths,
       liveMonthIncluded: true,
-      source: hasBinance ? 'BINANCE_FALLBACK' : 'MEXC',
+      source,
     };
   }
 
