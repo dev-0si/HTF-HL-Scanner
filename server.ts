@@ -9,7 +9,12 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { BinanceActivationController, clearInactiveBinanceTickers, isBinanceActivationEnabled, shouldWriteBinanceLiveData } from './binanceActivation';
 import { BinanceKlineStreamRunner, filterEligibleBinanceKlineInstruments } from './binanceKlines';
 import { BinanceProviderHealthWriter, SqlBinanceHealthPersistence } from './binanceHealth';
-import { isGapRepairCandidateEligible, selectGapRepairSource } from './gapRepairPolicy';
+import {
+  isGapRepairCandidateEligible,
+  resolveDerivedCandleSource,
+  selectBackfillSource,
+  selectGapRepairSource,
+} from './gapRepairPolicy';
 import {
   BinanceDepthStreamRunner,
   BinancePriceStreamRunner,
@@ -460,7 +465,7 @@ interface NormalizedKlineBar {
   volumeContracts: number | null;
   turnoverUsd: number | null;
   isCompleted: boolean;
-  source: 'MEXC' | 'BINANCE_FALLBACK';
+  source: 'MEXC' | 'BINANCE' | 'BINANCE_FALLBACK';
 }
 
 interface MonthBoundaryCandleSample {
@@ -660,12 +665,20 @@ function resolveActiveBinanceSource(): 'BINANCE' | 'BINANCE_FALLBACK' | null {
 }
 
 async function syncBinanceLiveSource(action: string): Promise<void> {
-  if (!BINANCE_RUNNERS_ENABLED) return;
+  if (!BINANCE_RUNNERS_ENABLED) {
+    if (selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) === 'MEXC') {
+      void drainKlineBackfillQueue();
+    }
+    return;
+  }
   const nextSource = resolveActiveBinanceSource();
   try {
     await binanceActivationController.transition(nextSource);
     clearInactiveBinanceTickers(inMemoryTickers, nextSource);
     console.log(`[BinanceLive] action=${action} source=${nextSource ?? 'INACTIVE'}`);
+    if (selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) === 'MEXC') {
+      void drainKlineBackfillQueue();
+    }
   } catch (error) {
     console.error('[BinanceLive] activation transition failed:', error);
   }
@@ -3385,21 +3398,6 @@ async function fetchTargetClosedCandlesForTimeframe(
       return { bars: newest500, reachedBeginning: true };
     }
 
-    if (candidate.isBinanceFallbackEligible && candidate.binanceSymbol) {
-      const binPage = await fetchBinanceKlinePage(
-        candidate.binanceSymbol,
-        tf,
-        undefined,
-        undefined,
-        KLINE_BACKFILL_MAX_CANDLES_4H_D_W + 5
-      );
-      if (binPage !== null && binPage.length > 0) {
-        const closedBars = binPage.filter((b) => b.isCompleted);
-        const newest500 = closedBars.slice(-KLINE_BACKFILL_MAX_CANDLES_4H_D_W);
-        return { bars: newest500, reachedBeginning: true };
-      }
-    }
-
     if (mexcPage !== null && mexcPage.length === 0) {
       return { bars: [], reachedBeginning: true };
     }
@@ -3459,65 +3457,6 @@ async function fetchTargetClosedCandlesForTimeframe(
     return { bars, reachedBeginning };
   }
 
-  if (candidate.isBinanceFallbackEligible && candidate.binanceSymbol) {
-    byOpenTimeMs.clear();
-    let endTimeMs: number | undefined = undefined;
-    let binanceSucceeded = false;
-    let binanceReachedBeginning = false;
-
-    for (let page = 1; page <= KLINE_BACKFILL_MAX_PAGES_PER_TF; page += 1) {
-      if (!collectorActive) return null;
-      const pageBars = await fetchBinanceKlinePage(
-        candidate.binanceSymbol,
-        tf,
-        undefined,
-        endTimeMs
-      );
-      if (pageBars === null) {
-        break;
-      }
-      binanceSucceeded = true;
-      if (pageBars.length === 0) {
-        binanceReachedBeginning = true;
-        break;
-      }
-
-      let earliestOpenMs = Infinity;
-      let newlyAdded = 0;
-      for (const bar of pageBars) {
-        if (!bar.isCompleted) continue;
-        if (bar.openTimeMs < earliestOpenMs) {
-          earliestOpenMs = bar.openTimeMs;
-        }
-        if (!byOpenTimeMs.has(bar.openTimeMs)) {
-          byOpenTimeMs.set(bar.openTimeMs, bar);
-          newlyAdded += 1;
-        }
-      }
-
-      if (
-        pageBars.length < BINANCE_KLINE_MAX_LIMIT_PER_REQUEST - 1 ||
-        newlyAdded === 0 ||
-        !Number.isFinite(earliestOpenMs)
-      ) {
-        binanceReachedBeginning = true;
-        break;
-      }
-
-      const nextEndTimeMs = earliestOpenMs - 1;
-      if (nextEndTimeMs <= 0 || (endTimeMs !== undefined && nextEndTimeMs >= endTimeMs)) {
-        binanceReachedBeginning = true;
-        break;
-      }
-      endTimeMs = nextEndTimeMs;
-    }
-
-    if (binanceSucceeded && byOpenTimeMs.size > 0) {
-      const bars = Array.from(byOpenTimeMs.values()).sort((a, b) => a.openTimeMs - b.openTimeMs);
-      return { bars, reachedBeginning: binanceReachedBeginning };
-    }
-  }
-
   if (mexcSucceeded && byOpenTimeMs.size === 0) {
     return { bars: [], reachedBeginning: true };
   }
@@ -3535,19 +3474,6 @@ async function fetchIncrementalForwardCandlesForTimeframe(
   if (mexcBars !== null && mexcBars.length > 0) {
     const closed = mexcBars.filter((b) => b.isCompleted);
     return tf === 'M' ? closed : closed.slice(-KLINE_BACKFILL_MAX_CANDLES_4H_D_W);
-  }
-
-  if (candidate.isBinanceFallbackEligible && candidate.binanceSymbol) {
-    const binBars = await fetchBinanceKlinePage(
-      candidate.binanceSymbol,
-      tf,
-      startSec * 1000,
-      nowSec * 1000
-    );
-    if (binBars !== null && binBars.length > 0) {
-      const closed = binBars.filter((b) => b.isCompleted);
-      return tf === 'M' ? closed : closed.slice(-KLINE_BACKFILL_MAX_CANDLES_4H_D_W);
-    }
   }
 
   return mexcBars;
@@ -3593,7 +3519,8 @@ async function upsertCandlesAndMarkReference(
     sources.push(b.source);
   }
 
-  await pool.query(
+  const latestTargetOpenMs = Math.max(...targetBars.map((bar) => bar.openTimeMs));
+  const upsertRes = await pool.query<{ candle_open_ms: string }>(
     `
       INSERT INTO candles (
         instrument_id,
@@ -3662,6 +3589,8 @@ async function upsertCandlesAndMarkReference(
         is_completed = TRUE,
         source = EXCLUDED.source,
         updated_at = NOW()
+      WHERE candles.source = EXCLUDED.source
+      RETURNING (EXTRACT(EPOCH FROM candle_open_time) * 1000)::bigint::text AS candle_open_ms
     `,
     [
       instrumentId,
@@ -3681,27 +3610,29 @@ async function upsertCandlesAndMarkReference(
 
   // PRD 3.2 & 11.7: Mark ONLY the single most recently completed HTF candle (is_completed = TRUE)
   // as is_reference_candle = TRUE.
-  await pool.query(
-    `
-      WITH latest_completed AS (
-        SELECT candle_id
-        FROM candles
-        WHERE instrument_id = $1::varchar(64)
-          AND timeframe = $2::varchar(4)
-          AND is_completed = TRUE
-        ORDER BY candle_open_time DESC
-        LIMIT 1
-      )
-      UPDATE candles AS c
-      SET
-        is_reference_candle = (c.candle_id = (SELECT candle_id FROM latest_completed)),
-        updated_at = NOW()
-      WHERE c.instrument_id = $1::varchar(64)
-        AND c.timeframe = $2::varchar(4)
-        AND c.is_reference_candle IS DISTINCT FROM (c.candle_id = (SELECT candle_id FROM latest_completed))
-    `,
-    [instrumentId, tf]
-  );
+  if (upsertRes.rows.some((row) => Number(row.candle_open_ms) === latestTargetOpenMs)) {
+    await pool.query(
+      `
+        WITH latest_completed AS (
+          SELECT candle_id
+          FROM candles
+          WHERE instrument_id = $1::varchar(64)
+            AND timeframe = $2::varchar(4)
+            AND is_completed = TRUE
+          ORDER BY candle_open_time DESC
+          LIMIT 1
+        )
+        UPDATE candles AS c
+        SET
+          is_reference_candle = (c.candle_id = (SELECT candle_id FROM latest_completed)),
+          updated_at = NOW()
+        WHERE c.instrument_id = $1::varchar(64)
+          AND c.timeframe = $2::varchar(4)
+          AND c.is_reference_candle IS DISTINCT FROM (c.candle_id = (SELECT candle_id FROM latest_completed))
+      `,
+      [instrumentId, tf]
+    );
+  }
 
   // Keep only the newest 500 closed candles per symbol for 4H, D, W (never deleting is_reference_candle = TRUE)
   if (tf !== 'M') {
@@ -3739,7 +3670,7 @@ interface StoredMonthlyCandleRow {
   closePrice: number;
   volumeContracts: number | null;
   turnoverUsd: number | null;
-  source: 'MEXC' | 'BINANCE_FALLBACK';
+  source: 'MEXC' | 'BINANCE' | 'BINANCE_FALLBACK';
 }
 
 async function buildDerivedCalendarCandlesFromM(instrumentId: string): Promise<void> {
@@ -3784,7 +3715,7 @@ async function buildDerivedCalendarCandlesFromM(instrumentId: string): Promise<v
     closePrice: Number(r.close_price),
     volumeContracts: r.volume_contracts !== null ? Number(r.volume_contracts) : null,
     turnoverUsd: r.turnover_usd !== null ? Number(r.turnover_usd) : null,
-    source: r.source === 'BINANCE_FALLBACK' ? 'BINANCE_FALLBACK' : 'MEXC',
+    source: r.source as StoredMonthlyCandleRow['source'],
   }));
 
   const firstStoredMOpenMs = bars[0].openMs;
@@ -3809,6 +3740,7 @@ async function buildDerivedCalendarCandlesFromM(instrumentId: string): Promise<v
 
   for (const cfg of configs) {
     const validDerivedBars: NormalizedKlineBar[] = [];
+    const skippedMixedSourceOpenTimesIso: string[] = [];
 
     for (let year = minYear; year <= maxYear; year += 1) {
       for (const startMonth of cfg.startMonths) {
@@ -3851,8 +3783,6 @@ async function buildDerivedCalendarCandlesFromM(instrumentId: string): Promise<v
         let hasAllVolumes = true;
         let turnoverSum = 0;
         let hasAllTurnovers = true;
-        let hasBinanceFallback = false;
-
         for (const mBar of constituentMonths) {
           if (mBar.highPrice > highPrice) highPrice = mBar.highPrice;
           if (mBar.lowPrice < lowPrice) lowPrice = mBar.lowPrice;
@@ -3866,9 +3796,12 @@ async function buildDerivedCalendarCandlesFromM(instrumentId: string): Promise<v
           } else {
             hasAllTurnovers = false;
           }
-          if (mBar.source === 'BINANCE_FALLBACK') {
-            hasBinanceFallback = true;
-          }
+        }
+
+        const derivedSource = resolveDerivedCandleSource(constituentMonths.map((bar) => bar.source));
+        if (derivedSource === null) {
+          skippedMixedSourceOpenTimesIso.push(new Date(periodOpenMs).toISOString());
+          continue;
         }
 
         validDerivedBars.push({
@@ -3881,7 +3814,7 @@ async function buildDerivedCalendarCandlesFromM(instrumentId: string): Promise<v
           volumeContracts: hasAllVolumes ? Number(volumeSum.toFixed(8)) : null,
           turnoverUsd: hasAllTurnovers ? Number(turnoverSum.toFixed(4)) : null,
           isCompleted: true,
-          source: hasBinanceFallback ? 'BINANCE_FALLBACK' : 'MEXC',
+          source: derivedSource,
         });
       }
     }
@@ -3893,8 +3826,13 @@ async function buildDerivedCalendarCandlesFromM(instrumentId: string): Promise<v
       if (validDerivedBars.length === 0) {
         // Remove any invalid rows if present so invalid periods are never stored
         await client.query(
-          `DELETE FROM candles WHERE instrument_id = $1::varchar(64) AND timeframe = $2::varchar(4)`,
-          [instrumentId, cfg.tf]
+          `
+            DELETE FROM candles
+            WHERE instrument_id = $1::varchar(64)
+              AND timeframe = $2::varchar(4)
+              AND NOT (candle_open_time = ANY($3::timestamptz[]))
+          `,
+          [instrumentId, cfg.tf, skippedMixedSourceOpenTimesIso]
         );
         await client.query('COMMIT');
         await refreshReferenceCandleCacheForPair(instrumentId, cfg.tf);
@@ -3978,6 +3916,7 @@ async function buildDerivedCalendarCandlesFromM(instrumentId: string): Promise<v
             is_completed = TRUE,
             source = EXCLUDED.source,
             updated_at = NOW()
+          WHERE candles.source = EXCLUDED.source
         `,
         [
           instrumentId,
@@ -4001,8 +3940,9 @@ async function buildDerivedCalendarCandlesFromM(instrumentId: string): Promise<v
           WHERE instrument_id = $1::varchar(64)
             AND timeframe = $2::varchar(4)
             AND NOT (candle_open_time = ANY($3::timestamptz[]))
+            AND NOT (candle_open_time = ANY($4::timestamptz[]))
         `,
-        [instrumentId, cfg.tf, openTimesIso]
+        [instrumentId, cfg.tf, openTimesIso, skippedMixedSourceOpenTimesIso]
       );
 
       // Mark ONLY the newest closed period per symbol and timeframe as is_reference_candle = TRUE
@@ -4138,7 +4078,10 @@ function scheduleNextDerivedCalendarBoundaryRun(): void {
 async function backfillInstrumentTimeframe(
   candidate: BackfillCandidate,
   tf: BackfillTimeframe
-): Promise<void> {
+): Promise<boolean> {
+  if (selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) !== 'MEXC') {
+    return false;
+  }
   const key = `${candidate.instrumentId}|${tf}`;
   const nowMs = Date.now();
   const existingBoundsRes = await pool.query<{
@@ -4182,8 +4125,12 @@ async function backfillInstrumentTimeframe(
   const hasInternalGap = existingCount > 1 && spanBars > existingCount;
   const expectedCloseMs = getExpectedLatestClosedCandleCloseMs(nowMs, tf);
 
+  if (selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) !== 'MEXC') {
+    return false;
+  }
+
   if (existingCount === 0 && !shouldRecheckNoHistoryTimeframe(key, tf, nowMs)) {
-    return;
+    return true;
   }
 
   const isUpToDate =
@@ -4195,15 +4142,21 @@ async function backfillInstrumentTimeframe(
   if (isUpToDate) {
     noHistoryYetByInstrumentTimeframe.delete(key);
     fullyBackfilledInstrumentTimeframes.add(key);
-    return;
+    return true;
   }
 
   if (existingCount > 0 && maxOpenSec !== null && !hasInternalGap) {
+    if (selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) !== 'MEXC') {
+      return false;
+    }
     const forwardBars = await fetchIncrementalForwardCandlesForTimeframe(
       candidate,
       tf,
       Math.max(0, maxOpenSec - 86400)
     );
+    if (selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) !== 'MEXC') {
+      return false;
+    }
     if (forwardBars && forwardBars.length > 0) {
       await upsertCandlesAndMarkReference(candidate.instrumentId, tf, forwardBars);
       if (tf === 'M') {
@@ -4212,10 +4165,16 @@ async function backfillInstrumentTimeframe(
     }
     noHistoryYetByInstrumentTimeframe.delete(key);
     fullyBackfilledInstrumentTimeframes.add(key);
-    return;
+    return true;
   }
 
+  if (selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) !== 'MEXC') {
+    return false;
+  }
   const fullResult = await fetchTargetClosedCandlesForTimeframe(candidate, tf);
+  if (selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) !== 'MEXC') {
+    return false;
+  }
   if (fullResult) {
     const checkedNowMs = Date.now();
     if (fullResult.bars.length > 0) {
@@ -4235,6 +4194,7 @@ async function backfillInstrumentTimeframe(
       fullyBackfilledInstrumentTimeframes.add(key);
     }
   }
+  return true;
 }
 
 async function runUtcMonthBoundaryTest(): Promise<MonthBoundaryComparisonResult | null> {
@@ -4367,6 +4327,7 @@ async function drainKlineBackfillQueue(): Promise<void> {
   while (
     collectorActive &&
     !klineBackfillPaused &&
+    selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) === 'MEXC' &&
     activeKlineBackfillWorkers < KLINE_BACKFILL_CONCURRENCY &&
     klineBackfillQueue.length > 0
   ) {
@@ -4375,13 +4336,23 @@ async function drainKlineBackfillQueue(): Promise<void> {
 
     activeKlineBackfillWorkers += 1;
     void (async () => {
+      let deferredForPrimary = false;
       try {
         for (const tf of BACKFILL_TIMEFRAMES) {
           if (!collectorActive || klineBackfillPaused) break;
-          await backfillInstrumentTimeframe(candidate, tf);
+          if (selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) !== 'MEXC') {
+            deferredForPrimary = true;
+            break;
+          }
+          if (!(await backfillInstrumentTimeframe(candidate, tf))) {
+            deferredForPrimary = true;
+            break;
+          }
         }
-        klineBackfillCompletedInstrumentsCount += 1;
-        klineBackfillLastRunAt = new Date().toISOString();
+        if (!deferredForPrimary) {
+          klineBackfillCompletedInstrumentsCount += 1;
+          klineBackfillLastRunAt = new Date().toISOString();
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unknown backfill error';
         appendCollectorLog(
@@ -4390,9 +4361,17 @@ async function drainKlineBackfillQueue(): Promise<void> {
           'warn'
         );
       } finally {
-        klineBackfillQueuedInstruments.delete(candidate.instrumentId);
+        if (deferredForPrimary) {
+          klineBackfillQueue.unshift(candidate);
+        } else {
+          klineBackfillQueuedInstruments.delete(candidate.instrumentId);
+        }
         activeKlineBackfillWorkers -= 1;
-        if (klineBackfillQueue.length > 0 && !klineBackfillPaused) {
+        if (
+          klineBackfillQueue.length > 0 &&
+          !klineBackfillPaused &&
+          selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) === 'MEXC'
+        ) {
           void drainKlineBackfillQueue();
         } else if (activeKlineBackfillWorkers === 0 && klineBackfillQueue.length === 0) {
           appendCollectorLog(
@@ -6231,7 +6210,10 @@ async function checkKlineStartupGapAndCatchUp(
   interval: MexcKlineInterval,
   currentTSec: number
 ): Promise<void> {
-  if (!collectorActive) return;
+  if (
+    !collectorActive ||
+    selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) !== 'MEXC'
+  ) return;
   try {
     const res = await pool.query<{ max_open_sec: string | null }>(
       `
@@ -6938,7 +6920,10 @@ function connectMexcKlineWs(): void {
       }).catch(() => { });
 
       // Startup gap check on the first push per symbol/interval
-      if (!startupGapCheckedKlinePairs.has(pairKey)) {
+      if (
+        selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) === 'MEXC' &&
+        !startupGapCheckedKlinePairs.has(pairKey)
+      ) {
         startupGapCheckedKlinePairs.add(pairKey);
         void checkKlineStartupGapAndCatchUp(meta, tf, interval, tSec);
       }

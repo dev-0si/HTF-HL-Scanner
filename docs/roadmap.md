@@ -120,6 +120,7 @@ Goal: real Binance live data (K-lines, price, depth) with the same health states
       - OI decision a (null OI fails OI route, Binance can qualify by turnover); candle upsert is same-source-only. candles.source exists in db/schema.sql (VARCHAR(32) NOT NULL, no default); no separate migration found.
     - [ ] 5.9W.2f.3 Primary-aware gap repair
       - Binance primary repairs only BINANCE-bordered gaps with BINANCE source; fallback and unowned gaps stay untouched; MEXC repair behavior remains unchanged.
+      - Backfill runs only on MEXC primary, never fetches Binance fallback, skips first-push catch-up under Binance primary/fallback, uses same-source-only upserts, and emits derived candles only for uniform MEXC/BINANCE bases (fallback label retained).
     - [ ] 5.9W.2f.4 Verification
 - [ ] 5.9W.3 Testing
 - [ ] 5.9W.4 Review and lock

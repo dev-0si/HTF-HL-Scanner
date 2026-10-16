@@ -2,6 +2,24 @@ export type GapRepairPrimary = 'MEXC' | 'BINANCE';
 export type GapRepairActiveSource = 'BINANCE' | 'BINANCE_FALLBACK' | null;
 export type GapRepairCandleSource = 'MEXC' | 'BINANCE' | 'BINANCE_FALLBACK' | string | null;
 
+export function selectBackfillSource(
+  primary: GapRepairPrimary,
+  activeSource: GapRepairActiveSource,
+): 'MEXC' | null {
+  return primary === 'MEXC' && activeSource !== 'BINANCE_FALLBACK' ? 'MEXC' : null;
+}
+
+export function resolveDerivedCandleSource(
+  sources: readonly ('MEXC' | 'BINANCE' | 'BINANCE_FALLBACK')[],
+): 'MEXC' | 'BINANCE' | 'BINANCE_FALLBACK' | null {
+  if (sources.length === 0) return null;
+  if (sources.includes('BINANCE_FALLBACK')) return 'BINANCE_FALLBACK';
+  const hasMexc = sources.includes('MEXC');
+  const hasBinance = sources.includes('BINANCE');
+  if (hasMexc && hasBinance) return null;
+  return hasBinance ? 'BINANCE' : 'MEXC';
+}
+
 export function selectGapRepairSource(
   primary: GapRepairPrimary,
   activeSource: GapRepairActiveSource,
