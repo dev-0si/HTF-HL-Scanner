@@ -572,6 +572,10 @@ async function main(): Promise<void> {
 
   // 6a. Close + REST-confirm, mismatch mode: REST wins over the WS push
   restMode = 'MISMATCH';
+  const unregisterMismatchStream = manager.registerStreamFrameHandler(
+    ['mockmisusdt@kline_4h'],
+    (frame) => runner.ingestFrame(frame),
+  );
   manager.subscribe('market', 'mockmisusdt@kline_4h');
   log('[6 mismatch] subscribed mockmisusdt@kline_4h with mock REST perturb mode ON (close REST differs from the WS push)');
   await waitFor(
@@ -584,11 +588,16 @@ async function main(): Promise<void> {
     fail(`mismatch case unexpected: ${JSON.stringify(mis)}`);
   }
   log(`[6 mismatch] event seq=${mis.seq} ${mis.symbol} ${mis.timeframe} old_t=${mis.oldTSec} status=${mis.status} attempts=${mis.attempts} mismatches=${mis.mismatchFields}`);
+  unregisterMismatchStream();
   manager.unsubscribe('market', 'mockmisusdt@kline_4h');
   restMode = 'MATCH';
 
   // 6b. Close + REST-confirm, REST always 500: 3-try limit -> PENDING_CONFIRM
   restMode = 'FAIL';
+  const unregisterFailStream = manager.registerStreamFrameHandler(
+    ['mockfailusdt@kline_4h'],
+    (frame) => runner.ingestFrame(frame),
+  );
   manager.subscribe('market', 'mockfailusdt@kline_4h');
   log('[6 three-try] subscribed mockfailusdt@kline_4h with mock REST forced 500; watching 3 attempts with the 30s retry delay');
   await waitFor(
@@ -607,10 +616,15 @@ async function main(): Promise<void> {
   log(
     `[6 three-try] event seq=${failEvent.seq} ${failEvent.symbol} ${failEvent.timeframe} old_t=${failEvent.oldTSec} status=${failEvent.status} attempts=${failEvent.attempts} ; pending attempts=${pending.attempts} lastError=${pending.lastError} ; mockREST failures=${restStats.failures}`
   );
+  unregisterFailStream();
   manager.unsubscribe('market', 'mockfailusdt@kline_4h');
   restMode = 'MATCH';
 
   // 7. Malformed frames on the live socket: missing k, bad number
+  const unregisterMalformedStream = manager.registerStreamFrameHandler(
+    ['mockbadusdt@kline_4h'],
+    (frame) => runner.ingestFrame(frame),
+  );
   manager.subscribe('market', 'mockbadusdt@kline_4h');
   await waitFor('mock sent both malformed frames', () => mockStats.malformed === 2, 10000);
   log(`[7 malformed] sent: ${JSON.stringify(MALFORMED_MISSING_K)}`);
@@ -630,6 +644,7 @@ async function main(): Promise<void> {
   );
   log(`[7 malformed] next good frame on the same socket -> ${formingLogByPair.get('MOCKBADUSDT|4H') ?? 'MISSING'}`);
   log('[7 malformed] ingest path drops them silently (parse null at binanceKlines.ts:415-416; JSON-level catch at binanceWs.ts:359-361); runner emitted no error log line');
+  unregisterMalformedStream();
   manager.unsubscribe('market', 'mockbadusdt@kline_4h');
 
   // 8. MEXC health must stay HEALTHY

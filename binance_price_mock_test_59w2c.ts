@@ -364,6 +364,10 @@ async function main(): Promise<void> {
   log(`[4 label] predicate=BINANCE primary -> BTCUSDT source=${backTicker.source} quality=${backTicker.quality}`);
 
   // 5. Malformed frames on the live socket: missing c, bad number
+  const unregisterMalformedStream = manager.registerStreamFrameHandler(
+    [buildPriceStreamName(MOCK_BAD_SYMBOL)],
+    (frame) => runner.ingestFrame(frame),
+  );
   manager.subscribe('market', buildPriceStreamName(MOCK_BAD_SYMBOL));
   await waitFor('mock sent both malformed frames', () => mockStats.malformed === 2, 10000);
   log(`[5 malformed] sent: ${JSON.stringify(MALFORMED_MISSING_C)}`);
@@ -383,6 +387,7 @@ async function main(): Promise<void> {
   );
   log(`[5 malformed] next good frame on the same socket -> ${priceLogBySymbol.get(MOCK_BAD_SYMBOL) ?? 'MISSING'}`);
   log('[5 malformed] ingest path drops them silently (parse null at binanceWs.ts price parser; JSON-level catch at binanceWs.ts notifyRawMessage); runner emitted no error log line');
+  unregisterMalformedStream();
   manager.unsubscribe('market', buildPriceStreamName(MOCK_BAD_SYMBOL));
 
   // 6. Pacing unchanged: 12 price streams through the same pacer -> 5,5,2
