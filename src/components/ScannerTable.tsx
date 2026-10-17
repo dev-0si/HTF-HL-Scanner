@@ -101,28 +101,28 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
     return [...events].sort((a, b) => {
       switch (sortColumn) {
         case 'symbol':
-          return mult * a.symbol.localeCompare(b.symbol);
+          return mult * (a.symbol ?? '').localeCompare(b.symbol ?? '');
         case 'event':
-          return mult * a.eventType.localeCompare(b.eventType);
+          return mult * (a.eventType ?? '').localeCompare(b.eventType ?? '');
         case 'timeframe':
           return mult * a.timeframe.localeCompare(b.timeframe);
         case 'price':
           return mult * (a.currentPrice - b.currentPrice);
         case 'distance':
-          return mult * (a.deltaPct - b.deltaPct);
+          return mult * ((a.deltaPct ?? 0) - (b.deltaPct ?? 0));
         case 'liquidity': {
           const depthA = a.orderBookImbalance?.bidDepthPct ?? 50;
           const depthB = b.orderBookImbalance?.bidDepthPct ?? 50;
           return mult * (depthA - depthB);
         }
         case 'oi': {
-          const oiA = a.openInterestUsd ?? (a.volume24hUsd * 0.45);
-          const oiB = b.openInterestUsd ?? (b.volume24hUsd * 0.45);
+          const oiA = a.openInterestUsd ?? 0;
+          const oiB = b.openInterestUsd ?? 0;
           return mult * (oiA - oiB);
         }
         case 'turnover': {
-          const turnA = a.turnover24hUsd ?? a.volume24hUsd;
-          const turnB = b.turnover24hUsd ?? b.volume24hUsd;
+          const turnA = a.turnover24hUsd ?? a.volume24hUsd ?? 0;
+          const turnB = b.turnover24hUsd ?? b.volume24hUsd ?? 0;
           return mult * (turnA - turnB);
         }
         case 'age':
@@ -207,7 +207,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
       default:
         return (
           <span className="inline-flex items-center px-2 py-1 rounded-md text-xs font-medium whitespace-nowrap bg-[#1E3A63]/50 text-[#d4e4fa] border border-[#2A4B7C]/50">
-            {evt.eventType}
+            {evt.eventType ?? 'UNVERIFIED'}
           </span>
         );
     }
@@ -229,10 +229,10 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
     const isPending = evt.status === 'pending';
     const isStale = evt.status === 'stale';
 
-    const oiVal = evt.openInterestUsd ?? Math.round(evt.volume24hUsd * 0.45);
+    const oiVal = evt.openInterestUsd;
     const turnoverVal = evt.turnover24hUsd ?? evt.volume24hUsd;
-    const bidDepth = evt.orderBookImbalance?.bidDepthPct ?? 50;
-    const askDepth = evt.orderBookImbalance?.askDepthPct ?? 50;
+    const bidDepth = evt.orderBookImbalance?.bidDepthPct;
+    const askDepth = evt.orderBookImbalance?.askDepthPct;
 
     return (
       <tr
@@ -252,7 +252,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
             <div className="flex flex-col">
               <div className="flex items-center gap-1.5">
                 <span className="font-semibold text-white tracking-tight">
-                  {evt.symbol}
+                  {evt.symbol ?? 'UNVERIFIED'}
                 </span>
                 {/* Temporary subtle NEW badge without jumping rows per PRD 25.1 */}
                 {evt.isNewArrival && (
@@ -287,7 +287,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
             <span className="text-[10px] text-[#8d90a0] font-mono-nums">
               lvl ${formatPrice(evt.referenceLevel)}{' '}
               <span className="font-semibold text-[#c3c6d7]">
-                ({evt.referenceType || (evt.eventType.startsWith('HIGH') ? 'HIGH' : 'LOW')})
+                ({evt.referenceType || (evt.eventType?.startsWith('HIGH') ? 'HIGH' : 'LOW')})
               </span>
             </span>
           </div>
@@ -297,10 +297,10 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
         <td className="py-2 px-3 font-mono-nums tabular-nums">
           <span
             className={`font-semibold ${
-              evt.deltaPct >= 0 ? 'text-[#34D399]' : 'text-[#F87171]'
+              (evt.deltaPct ?? 0) >= 0 ? 'text-[#34D399]' : 'text-[#F87171]'
             }`}
           >
-            {evt.deltaPct >= 0 ? `+${evt.deltaPct.toFixed(2)}%` : `${evt.deltaPct.toFixed(2)}%`}
+            {evt.deltaPct === undefined ? 'UNVERIFIED' : evt.deltaPct >= 0 ? `+${evt.deltaPct.toFixed(2)}%` : `${evt.deltaPct.toFixed(2)}%`}
           </span>
         </td>
 
@@ -308,23 +308,25 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
         <td className="py-2 px-3">
           <div className="flex flex-col text-xs font-mono-nums">
             <span className="text-[#d4e4fa]">
-              {bidDepth}% / {askDepth}%
+              {bidDepth === undefined || askDepth === undefined ? 'UNVERIFIED' : `${bidDepth}% / ${askDepth}%`}
             </span>
-            <div className="w-16 h-1 rounded-full bg-[#1E3A63] flex overflow-hidden mt-0.5">
-              <div className="bg-[#34D399] h-full" style={{ width: `${bidDepth}%` }} />
-              <div className="bg-[#F87171] h-full" style={{ width: `${askDepth}%` }} />
-            </div>
+            {bidDepth !== undefined && askDepth !== undefined && (
+              <div className="w-16 h-1 rounded-full bg-[#1E3A63] flex overflow-hidden mt-0.5">
+                <div className="bg-[#34D399] h-full" style={{ width: `${bidDepth}%` }} />
+                <div className="bg-[#F87171] h-full" style={{ width: `${askDepth}%` }} />
+              </div>
+            )}
           </div>
         </td>
 
         {/* 7. OI: monetary Open Interest formatted with K/M/B */}
         <td className="py-2 px-3 font-mono-nums tabular-nums text-white">
-          ${formatCompact(oiVal)}
+          {oiVal === undefined ? 'UNVERIFIED' : `$${formatCompact(oiVal)}`}
         </td>
 
         {/* 8. Turnover: monetary trading volume formatted with K/M/B */}
         <td className="py-2 px-3 font-mono-nums tabular-nums font-medium text-white">
-          ${formatCompact(turnoverVal)}
+          {turnoverVal === undefined ? 'UNVERIFIED' : `$${formatCompact(turnoverVal)}`}
         </td>
 
         {/* 9. Age: relative time (12s, 4m) updating every 10 to 30s */}
@@ -393,6 +395,8 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
           events.map((evt) => {
             const isSelected = selectedEventId === evt.id;
             const isPending = evt.status === 'pending';
+            const turnoverVal = evt.turnover24hUsd ?? evt.volume24hUsd;
+            const oiVal = evt.openInterestUsd;
 
             return (
               <div
@@ -450,7 +454,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                     </span>
                     <span className="text-[10px] text-[#8d90a0] block font-mono-nums">
                       lvl ${formatPrice(evt.referenceLevel)} (
-                      {evt.referenceType || (evt.eventType.startsWith('HIGH') ? 'HIGH' : 'LOW')})
+                      {evt.referenceType || (evt.eventType?.startsWith('HIGH') ? 'HIGH' : 'LOW')})
                     </span>
                   </div>
 
@@ -458,18 +462,17 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                     <span className="text-[#8d90a0] block text-[10px]">Distance</span>
                     <span
                       className={`font-mono-nums font-semibold text-sm ${
-                        evt.deltaPct >= 0 ? 'text-[#34D399]' : 'text-[#F87171]'
+                        (evt.deltaPct ?? 0) >= 0 ? 'text-[#34D399]' : 'text-[#F87171]'
                       }`}
                     >
-                      {evt.deltaPct >= 0 ? `+${evt.deltaPct.toFixed(2)}%` : `${evt.deltaPct.toFixed(2)}%`}
+                      {evt.deltaPct === undefined ? 'UNVERIFIED' : evt.deltaPct >= 0 ? `+${evt.deltaPct.toFixed(2)}%` : `${evt.deltaPct.toFixed(2)}%`}
                     </span>
                   </div>
 
                   <div>
                     <span className="text-[#8d90a0] block text-[10px]">Turnover / OI</span>
                     <span className="font-mono-nums text-[#d4e4fa]">
-                      ${formatCompact(evt.turnover24hUsd ?? evt.volume24hUsd)} / $
-                      {formatCompact(evt.openInterestUsd ?? Math.round(evt.volume24hUsd * 0.45))}
+                      {turnoverVal === undefined ? 'UNVERIFIED' : `$${formatCompact(turnoverVal)}`} / {oiVal === undefined ? 'UNVERIFIED' : `$${formatCompact(oiVal)}`}
                     </span>
                   </div>
 

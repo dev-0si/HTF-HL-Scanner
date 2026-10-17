@@ -23,9 +23,9 @@ const fail = (msg: string): never => {
 const counter = { connections: 0, refused: 0, pongs: 0, acks: 0 };
 const subBuckets = new Map<string, number[]>();
 let currentScenario = 'none';
-let firstSubAt: number | null = null;
 const subCountByStream = new Map<string, number>();
 let mockRefuse = false;
+let fakeTickIndex = 0;
 
 const wss = new WebSocketServer({ port: PORT });
 wss.on('connection', (ws) => {
@@ -48,10 +48,9 @@ wss.on('connection', (ws) => {
       const stream = msg.params?.[0] ?? '?';
       if (msg.method === 'SUBSCRIBE') {
         subCountByStream.set(stream, (subCountByStream.get(stream) ?? 0) + 1);
-        const now = Date.now();
-        if (firstSubAt === null) firstSubAt = now;
-        const bucket = Math.floor((now - firstSubAt) / 1000);
+        // TEST-ONLY; remove in 5.11. Bucket frames by fake clock tick at receipt.
         const arr = subBuckets.get(currentScenario) ?? [];
+        const bucket = fakeTickIndex;
         arr[bucket] = (arr[bucket] ?? 0) + 1;
         subBuckets.set(currentScenario, arr);
       }
@@ -79,24 +78,60 @@ wss.on('connection', (ws) => {
 async function main(): Promise<void> {
   log(`=== 5.9W.2a simulated test start, local mock ws://127.0.0.1:${PORT} (no real Binance) ===`);
 
-  // --- Scenario 1: connect + 5/sec pacing --------------------------------------
+  // --- Scenario 1: connect + deterministic 5/5/2 send-order buckets ------------
   currentScenario = 'T1';
-  firstSubAt = null;
+  // TEST-ONLY; remove in 5.11. Advance the production pacer deterministically.
+  const realSetInterval = globalThis.setInterval;
+  const realClearInterval = globalThis.clearInterval;
+  const realSetTimeout = globalThis.setTimeout;
+  const realDateNow = Date.now;
+  let fakeNow = realDateNow();
+  let pacerCallback: (() => void) | null = null;
+  let pacerHandle: ReturnType<typeof setTimeout> | null = null;
+  globalThis.setInterval = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+    if (timeout === 1000 && typeof handler === 'function' && !pacerCallback) {
+      pacerCallback = () => handler(...args);
+      pacerHandle = realSetTimeout(() => {}, 2_147_483_647);
+      return pacerHandle;
+    }
+    return realSetInterval(handler, timeout, ...args);
+  }) as typeof setInterval;
+  globalThis.clearInterval = ((handle?: ReturnType<typeof setTimeout>) => {
+    if (handle === pacerHandle) { pacerCallback = null; return; }
+    return realClearInterval(handle as unknown as number);
+  }) as typeof clearInterval;
+  Date.now = () => fakeNow;
   const m1 = new BinanceWsManager();
   m1.setBaseUrlForTest(`ws://127.0.0.1:${PORT}`);
   m1.start();
   for (let i = 1; i <= 12; i += 1) m1.subscribe('market', `mock${i}usdt@kline_4h`);
-  await sleep(3600);
+  const openDeadline = realDateNow() + 2000;
+  while (!m1.getConnectionStatuses()[0]?.connected && realDateNow() < openDeadline) {
+    await new Promise<void>((resolve) => realSetTimeout(resolve, 5));
+  }
+  if (!m1.getConnectionStatuses()[0]?.connected) fail('T1: mock socket did not open within 2000ms');
+  for (let tick = 0; tick < 3; tick += 1) {
+    await new Promise<void>((resolve) => {
+      fakeNow += 1000;
+      fakeTickIndex = tick;
+      pacerCallback?.();
+      setImmediate(resolve);
+    });
+  }
+  await sleep(50);
   const c1 = m1.getConnectionStatuses()[0];
   log(
     `[T1 pacing] url=${c1.url} health=${c1.health} connected=${c1.connected} streamCount=${c1.streamCount} reconnectCount=${c1.reconnectCount} consecutiveFailures=${c1.consecutiveFailures} lastError=${c1.lastError}`
   );
-  const buckets = subBuckets.get('T1') ?? [];
-  log(`[T1 pacing] subscribe buckets per second: ${JSON.stringify(buckets)} acks=${counter.acks}`);
+  const buckets = (subBuckets.get('T1') ?? []).slice(0, 3);
+  log(`[T1 pacing] subscribe buckets by fake tick: ${JSON.stringify(buckets)} acks=${counter.acks}`);
   if (!c1.connected) fail('T1: not connected');
   if (c1.streamCount !== 12) fail('T1: streamCount != 12');
   if (buckets[0] !== 5 || buckets[1] !== 5 || buckets[2] !== 2) fail('T1: pacing != 5,5,2');
   m1.stop();
+  globalThis.setInterval = realSetInterval;
+  globalThis.clearInterval = realClearInterval;
+  Date.now = realDateNow;
 
   // --- Scenario 1b: 200-stream cap and split across sockets ---------------------
   const m1b = new BinanceWsManager();

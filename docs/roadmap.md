@@ -8,8 +8,8 @@ Rules: the user locks each phase after reviewing raw evidence (file:line, otherw
 - [x] 5.1 to 5.5 LOCKED (per earlier handoffs)
 - [x] 5.6 LOCKED: live K-line WebSocket (4H/D/W/M plus 3M/6M/1Y rollup)
 - [x] 5.7 LOCKED 2026-10-11: event resolution (self-test 7/7, 0 misclassified in 482 event_history rows)
-- [ ] 5.8 Cluster engine (PARKED by the user 2026-10-11 after 5.8.2; resume later)
-- [ ] 5.8U UI wiring and cluster settings control (PARKED with 5.8)
+- [ ] 5.8 Cluster engine (ACTIVE next after 5.9W.3.5 investigation)
+- [ ] 5.8U UI wiring and cluster settings control (ACTIVE with 5.8)
 - [x] 5.9 Reconciliation and Binance failover (LOCKED 2026-10-14)
 - [ ] 5.9W Binance WebSocket (K-lines, price, depth; same health states and labels) (NEW, after 5.9, before 5.10a)
 - [ ] 5.10a Forex seeding and backfill
@@ -20,13 +20,18 @@ Rules: the user locks each phase after reviewing raw evidence (file:line, otherw
 
 ## 5.8 Cluster engine
 
-Definition (revised 2026-10-11): a cluster is a reference-area view for the user: 2 or more previous-closed-candle HTF High/Low levels, same instrument, within tolerance of each other and close to current price. Not tied to live cross events. Computed live in memory, no database writes.
+Definition: a cluster is 2 or more previous-closed-candle HTF High/Low levels from the same instrument, within level-to-level tolerance and radar distance of current price. It only tells the user that HTF levels are ahead; nothing else. Computed live in memory, no database writes.
 
-PARKED 2026-10-11. Decisions to settle when 5.8 resumes (none of these approved yet):
-- [ ] Visibility: show every area of 2 or more levels with a separate "near price" flag (recommended, not approved), or show only within the distance threshold. If approved, reword decisions 6 and 9 in docs/DECISIONS.md.
-- [ ] STALE: any price quality other than FRESH marks a cluster STALE (recommended, not approved); no ticker means no cluster
-- [ ] Removal message type (CLUSTER_REMOVED is not declared in server.ts:14-23) and the /scanner/state change to return live clusters
-- [ ] Settings persistence (small settings table with migration, or reset on restart), dropdown location, whether to add a cluster tab
+ACTIVE next after 5.9W.3.5 investigation. Decisions recorded:
+- [x] Visibility: only areas within the user-adjustable radar distance threshold are shown; all others are hidden.
+- [x] Cluster definition: 2 or more previous-completed-candle HTF High/Low levels, with price within the user-defined radar threshold.
+- [x] Retain clusters across new candle closes while price stays within the threshold.
+- [x] Price-quality states (FRESH, STALE, RECOVERING, DISCONNECTED, INVALID) do not gate clusters; evaluation reads only price proximity to 2 or more levels.
+- [x] No price means no cluster; a usable price is any available price, regardless of quality state.
+- [x] Emit CLUSTER_REMOVED with cluster id; /scanner/state returns current live clusters.
+- [x] Persist radar threshold, mode, and preset across restarts, preferably by extending scanner_settings (db/schema.sql:390-395; currently primary_exchange only).
+- [x] Settings dropdown in GlobalSettingsDrawer; no cluster tab; existing CompactSummary.tsx Clusters metric shows the live count.
+- [ ] Open: price-quality values other than FRESH.
 - [ ] Then 5.8.3 engine prompt
 
 - [x] 5.8.0 Read-only discovery (done 2026-10-11: PRD section 6, schema, and write paths printed raw)
@@ -37,35 +42,37 @@ PARKED 2026-10-11. Decisions to settle when 5.8 resumes (none of these approved 
   - [x] Two thresholds per market: level-to-level tolerance and distance from current price
   - [x] Modes: crypto % or fixed price, forex % or pips (one active mode per market); Gold pip size 0.10
   - [x] Presets Tight/Standard/Wide (test values only)
-  - [x] Status: ACTIVE and STALE only (no RESOLVED); cluster disappears when rules stop being met
+  - [x] Status: ACTIVE only; no usable price means no cluster; area disappears when rules stop being met
   - [x] Recompute on throttled price ticks and each HTF candle close
   - [x] Distance from price measured to the nearest level in the area (0 if price inside the range)
-  - [x] Computed live in memory, no persistence
-  - [ ] Confirm docs/DECISIONS.md contains the two final decisions (distance measure, live computation) and update PRD section 6 to match
+  - [x] Cluster data computed live in memory, with no cluster-data persistence; radar settings persist in scanner_settings
+  - [x] DECISIONS.md and PRD section 6 record distance to nearest level (0 inside area) and live in-memory computation without DB writes.
 - [x] 5.8.2 Read-only discovery (DONE and LOCKED 2026-10-11: Q-5.8.2-DISCOVERY-B1 and C1 received)
   - [x] Previous-candle levels available in memory for all 7 timeframes (referenceCandlesCache, server.ts:5619); no callback at candle close, so recompute runs on the existing 1 s interval
-  - [x] No migration needed for the cluster engine (event_clusters and cluster_members stay unused)
+  - [x] No cluster-data migration needed (event_clusters and cluster_members stay unused)
   - [x] Instrument scope approved: tracked instruments (178) with a live ticker price only
   - [x] Mode/preset: fixed server settings object for the engine, user-changeable later through 5.8U
-  - [ ] Still open: removal message type (CLUSTER_REMOVED is not declared in server.ts:14-23), and whether /scanner/state returns live clusters instead of the DB tables
-- [ ] 5.8.3 Engine implementation (live computation, chain grouping, thresholds, modes, presets, STALE from price freshness; no change to 5.6 or 5.7 behavior)
-- [ ] 5.8.4 API and broadcast (cluster payload; review raw JSON; decide whether to reuse CLUSTER_CREATED / CLUSTER_UPDATED names in server.ts lines 18-19)
-- [ ] 5.8.5 Testing (boundary at tolerance, same-price levels, 2-member minimum, chain merge, price moves away, candle close changes levels, stale price, restart rebuild, per-market modes and presets)
+  - [x] CLUSTER_REMOVED with cluster id; /scanner/state returns current live clusters
+- [ ] 5.8.3 Engine implementation (live computation, chain grouping, thresholds, modes, presets; no usable price means no cluster; replace prior HTF level and recompute at candle close; no change to 5.6 or 5.7 behavior)
+- [ ] 5.8.4 API and broadcast (CLUSTER_REMOVED with cluster id; /scanner/state returns current live clusters; review raw JSON; reuse of CLUSTER_CREATED / CLUSTER_UPDATED names remains open)
+- [ ] 5.8.5 Testing (boundary at tolerance, same-price levels, 2-member minimum, chain merge, price moves away, candle close replaces prior level and recomputes, no usable price, restart rebuild, persisted per-market modes and presets)
 - [ ] 5.8.6 Review and lock
+- [ ] Open: whether to reuse CLUSTER_CREATED / CLUSTER_UPDATED names in server.ts:18-19.
 
 ## 5.8U UI wiring and cluster settings control (runs right after 5.8)
 
-Why: discovery Q-5.8.2-DISCOVERY-C1 showed the UI runs on mock data only (INITIAL_MOCK_EVENTS), with no fetch or WebSocket in src/. There is no cluster tab; clusters show as expandable rows in ScannerTable.tsx from mock clusterConfluence strings.
+Why: discovery Q-5.8.2-DISCOVERY-C1 showed the UI runs on mock data only (INITIAL_MOCK_EVENTS), with no fetch or WebSocket in src/. No cluster tab is added; the existing CompactSummary.tsx Clusters metric will show the live count.
 
 - [ ] 5.8U.0 Read-only discovery of the UI-to-server contract (state endpoint shape, WebSocket message shapes, types)
-- [ ] 5.8U.1 Scope decisions (user decides)
-  - [ ] Which UI parts connect now (events, clusters, providers, data quality)
-  - [ ] Where the cluster display lives (expandable rows only, or a cluster tab)
-  - [ ] Where the cluster settings dropdown lives (dashboard controls or GlobalSettingsDrawer)
-  - [ ] Settings persistence (small settings table with migration, or reset to defaults on restart)
-- [ ] 5.8U.2 Backend: cluster settings endpoint (GET and POST, validation, authentication check UNVERIFIED)
-- [ ] 5.8U.3 UI: server connection replacing mock data, cluster type and rows from real clusters, settings dropdown (market, mode, preset, custom values)
-- [ ] 5.8U.4 Testing (change a setting and see clusters update within about a second; restart behavior; STALE display)
+- [x] 5.8U.1 Scope decisions
+  - [x] Connect cluster count to live data.
+  - [x] No new cluster tab; use existing Clusters metric.
+  - [x] Settings dropdown in GlobalSettingsDrawer.
+  - [x] Persist threshold, mode, and preset across restarts, preferably by extending scanner_settings.
+- Migration required: extend scanner_settings (db/schema.sql:390-395) with radar settings (threshold, mode, preset).
+- [ ] 5.8U.2 Backend: cluster settings endpoint (GET and POST, validation, authentication check OPEN)
+- [ ] 5.8U.3 UI: server connection replacing mock data; existing Clusters metric shows live count; settings dropdown in GlobalSettingsDrawer (market, mode, preset, custom values)
+- [ ] 5.8U.4 Testing (change a setting and see clusters update within about a second; restart persistence; no usable price means no cluster)
 - [ ] 5.8U.5 Review and lock
 - [ ] Wire the Reconcile button to POST /api/v1/scanner/reconcile (currently a local 400 ms timer)
 
@@ -126,11 +133,13 @@ Goal: real Binance live data (K-lines, price, depth) with the same health states
       - DB checks: check_backfill_rules.ts, check_candles_source.ts, check_gap_repair_rule.ts, check_gaps_constraints.ts, check_upsert_rule.ts.
       - UNVERIFIED: live Binance behavior; production-host reach to Binance; hardcoded "MEXC" at src/components/EventDetailDrawer.tsx:381; decision 21 provider_health questions (provider_session_id population, multi-socket reconnect-count aggregation, REST-state arbitration, and row target for three failed depth resyncs); Binance stream-cap live test (decision 12).
 - [ ] 5.9W.3 Testing
-  - [ ] 5.9W.3.1 Audit 11 excluded check_*.ts scripts, then add safe scripts to runner
-    - Audit reviewed: Codex grep output seen by user; raw spot-check pending; 3 DB count scripts added as INFO-only; 8 REST scripts stay out as manual diagnostics.
-  - [ ] 5.9W.3.2 Live DB-backed 2e (rolled-back)
-  - [ ] 5.9W.3.3 Test ABORT_RETURN and RETURN_BLOCKED
-  - [ ] 5.9W.3.4 Fix 2a T1 and 2c T5 pacing flakes
+  - [x] 5.9W.3.1 Audit 11 excluded check_*.ts scripts, then add safe scripts to runner — DONE/LOCKED
+    - Audit reviewed: Codex grep output seen by user; raw spot-check confirmed; 3 DB count scripts added as INFO-only; 8 REST scripts stay out as manual diagnostics.
+  - [ ] 5.9W.3.2 DEFERRED (live DB-backed; simulated tests only for now)
+  - [x] 5.9W.3.3 Test ABORT_RETURN and RETURN_BLOCKED — DONE/LOCKED
+    - RETURN_BLOCKED runtime VERIFIED (collector log seq 169, test_forced_continuity_failure); ABORT_RETURN runtime VERIFIED (collector log seq 201, stream failed again within 60s)
+    - returnCheckBackground.ts extraction verified; direct-module runtime test PASS via tsc + node (T1-T5); T3 tests the caller cooldown boundary with a fake clock
+  - [x] 5.9W.3.4 Fix 2a T1 and 2c T5 pacing flakes — DONE/LOCKED (2a T1 20/20 PASS with exact [5,5,2]; interval 1ms and cap 10 mutations each T1 FAIL 3/3; binanceWs.ts diff empty; 2c health assertion set aside)
   - [ ] 5.9W.3.5 Investigate why 46 candle_gaps are UNRECOVERABLE (investigation only)
   - [ ] 5.9W.3.7 Spot-check Codex-reported findings (last)
 - [ ] 5.9W.4 Review and lock

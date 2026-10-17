@@ -94,7 +94,8 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
     }
   };
 
-  const formatCompactUsd = (val: number): string => {
+  const formatCompactUsd = (val?: number): string => {
+    if (val === undefined) return '-';
     if (val >= 1e9) return `$${(val / 1e9).toFixed(2)}B`;
     if (val >= 1e6) return `$${(val / 1e6).toFixed(1)}M`;
     if (val >= 1e3) return `$${(val / 1e3).toFixed(0)}K`;
@@ -103,7 +104,7 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
 
   const tfFullName = TIMEFRAME_LABELS[event.timeframe] || event.timeframe;
   const refSide =
-    event.referenceType || (event.eventType.startsWith('HIGH') ? 'HIGH' : 'LOW');
+    event.referenceType || (event.eventType?.startsWith('HIGH') ? 'HIGH' : 'LOW');
   const refSideLabel = refSide === 'HIGH' ? 'High' : 'Low';
   const marketLabel = event.market === 'Crypto Perps' ? 'Crypto' : event.market;
 
@@ -114,10 +115,10 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
   )}.`;
 
   const turnoverVal = event.turnover24hUsd ?? event.volume24hUsd;
-  const oiVal = event.openInterestUsd ?? Math.round(event.volume24hUsd * 0.45);
+  const oiVal = event.openInterestUsd;
   const absoluteDistance = Math.abs(event.currentPrice - event.referenceLevel);
-  const bidDepth = event.orderBookImbalance?.bidDepthPct ?? 50;
-  const askDepth = event.orderBookImbalance?.askDepthPct ?? 50;
+  const bidDepth = event.orderBookImbalance?.bidDepthPct;
+  const askDepth = event.orderBookImbalance?.askDepthPct;
 
   const referenceHigh =
     refSide === 'HIGH'
@@ -133,7 +134,7 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
       ? 'LIVE / AWAITING CLOSE'
       : event.status === 'stale'
       ? 'STALE'
-      : event.eventType;
+      : event.eventType ?? '-';
 
   return (
     <>
@@ -157,7 +158,7 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
           <div className="space-y-1">
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="font-display font-bold text-base text-white tracking-tight">
-                {event.symbol}
+                  {event.symbol ?? '-'}
               </h2>
               <span className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-[#14335E] border border-[#2A4B7C] text-[#d4e4fa]">
                 [{marketLabel}]
@@ -170,7 +171,7 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5 text-xs text-[#38BDF8] font-mono-nums font-medium">
-              <span>{event.eventType}</span>
+              <span>{event.eventType ?? '-'}</span>
               <span className="text-[#8d90a0]">·</span>
               <span>{event.timeframe}</span>
               <span className="text-[#8d90a0]">·</span>
@@ -251,10 +252,11 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
               <span className="text-[#8d90a0]">Distance to Level</span>
               <span
                 className={`font-mono-nums font-semibold ${
-                  event.deltaPct >= 0 ? 'text-[#34D399]' : 'text-[#F87171]'
+                  (event.deltaPct ?? 0) >= 0 ? 'text-[#34D399]' : 'text-[#F87171]'
                 }`}
               >
-                {event.deltaPct >= 0
+                {event.deltaPct === undefined ? '-'
+                  : event.deltaPct >= 0
                   ? `+${event.deltaPct.toFixed(2)}%`
                   : `${event.deltaPct.toFixed(2)}%`}{' '}
                 <span className="text-[#8d90a0] font-normal">
@@ -266,7 +268,7 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
             <div className="px-3 py-2 flex items-center justify-between">
               <span className="text-[#8d90a0]">Liquidity</span>
               <span className="font-mono-nums text-[#d4e4fa]">
-                {bidDepth}% / {askDepth}%
+                {bidDepth === undefined || askDepth === undefined ? '-' : `${bidDepth}% / ${askDepth}%`}
               </span>
             </div>
 
@@ -308,7 +310,7 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
                 <div className="py-1.5 flex items-center justify-between">
                   <span className="text-[#8d90a0]">Trigger Price</span>
                   <span className="font-mono-nums text-white">
-                    ${formatPrice(event.breachPrice)}
+                    {event.breachPrice === undefined ? '-' : `$${formatPrice(event.breachPrice)}`}
                   </span>
                 </div>
 
@@ -332,21 +334,21 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
                 <div className="py-1.5 flex items-center justify-between">
                   <span className="text-[#8d90a0]">Turnover</span>
                   <span className="font-mono-nums text-white">
-                    ${turnoverVal.toLocaleString('en-US')}
+                    {turnoverVal === undefined ? '-' : `$${turnoverVal.toLocaleString('en-US')}`}
                   </span>
                 </div>
 
                 <div className="py-1.5 flex items-center justify-between">
                   <span className="text-[#8d90a0]">OI</span>
                   <span className="font-mono-nums text-white">
-                    ${oiVal.toLocaleString('en-US')}
+                    {oiVal === undefined ? '-' : `$${oiVal.toLocaleString('en-US')}`}
                   </span>
                 </div>
 
                 <div className="py-1.5 flex items-center justify-between">
                   <span className="text-[#8d90a0]">Depth / Liquidity</span>
                   <span className="font-mono-nums text-white">
-                    {bidDepth}% Bid / {askDepth}% Ask
+                    {bidDepth === undefined || askDepth === undefined ? '-' : `${bidDepth}% Bid / ${askDepth}% Ask`}
                   </span>
                 </div>
 

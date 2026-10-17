@@ -1,12 +1,14 @@
 import React from 'react';
 import { ScannerSummaryMetrics } from '../types/scanner';
 import { Activity, Layers, Globe } from 'lucide-react';
+import { useScannerStore } from '../store/useScannerStore';
 
 interface CompactSummaryProps {
   metrics: ScannerSummaryMetrics;
 }
 
 export const CompactSummary: React.FC<CompactSummaryProps> = ({ metrics }) => {
+  const clusterCount = useScannerStore((state) => state.clusterCount);
   return (
     <div className="w-full bg-[#0F284B] border-b border-[#1E3A63] px-3 sm:px-4 py-2">
       <div className="flex items-center justify-between gap-3 text-xs">
@@ -40,7 +42,7 @@ export const CompactSummary: React.FC<CompactSummaryProps> = ({ metrics }) => {
               <span>Clusters</span>
             </span>
             <span className="font-mono-nums text-white font-bold text-xs sm:text-sm">
-              {metrics.activeClustersCount}
+              {clusterCount}
             </span>
           </div>
 

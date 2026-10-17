@@ -6,6 +6,7 @@ import path from 'path';
 import { Pool, PoolClient } from 'pg';
 import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
+import { createReturnCheckBackground } from './returnCheckBackground';
 import { BinanceActivationController, clearInactiveBinanceTickers, isBinanceActivationEnabled, shouldWriteBinanceLiveData } from './binanceActivation';
 import { BinanceKlineStreamRunner, filterEligibleBinanceKlineInstruments } from './binanceKlines';
 import { BinanceProviderHealthWriter, SqlBinanceHealthPersistence } from './binanceHealth';
@@ -33,6 +34,7 @@ export const ALLOWED_WS_EVENT_TYPES = [
   'EVENT_REMOVED',
   'CLUSTER_CREATED',
   'CLUSTER_UPDATED',
+  'CLUSTER_REMOVED',
   'PROVIDER_STATUS_CHANGED',
   'DATA_QUALITY_CHANGED',
   'SYSTEM_STATUS_CHANGED',
@@ -388,6 +390,7 @@ const ALLOWED_QUOTE_ASSETS = ['USDT'];
 
 interface ActiveInstrumentMeta {
   instrumentId: string;
+  displaySymbol: string;
   mexcSymbol: string;
   binanceSymbol: string | null;
   isBinanceFallbackEligible: boolean;
@@ -1086,19 +1089,6 @@ async function evaluateReturnPendingRestReconcile(returnEnteredAtMs: number): Pr
 
 
 let failoverEvalInFlight = false;
-// TEST-ONLY: expose last return-check REST call count (remove in 5.11)
-let lastReturnCheckRestCallCount = 0;
-// Rule R-5.9.X: the return-check reconcile runs detached from the 1 s state loop under a time budget.
-let returnCheckInFlight = false;
-let returnCheckStartedAtMs = 0;
-let returnCheckTimedOut = false;
-let returnCheckCompletedAtMs = 0;
-let lastReturnCheckResult: ReturnPendingReconcileResult | null = null;
-// Rule R-5.9.X: effective budget for the run in flight, scaled from the in-scope REST call count.
-let returnCheckBudgetMs = RETURN_CHECK_TIME_BUDGET_MS;
-// Rule R-5.9.X: single in-flight guard log dedup (one line per skip episode).
-let returnCheckAlreadyRunningLogged = false;
-
 // Rule R-5.9.X: count the in-scope return-check REST calls before the run starts (pairs x timeframes whose
 // candle close boundary falls inside the outage window), so the budget scales from a real call count.
 function countReturnCheckInScopeRestCalls(fallbackSinceMs: number): number {
@@ -1114,66 +1104,23 @@ function countReturnCheckInScopeRestCalls(fallbackSinceMs: number): number {
   return activeInstrumentsByMexcSymbol.size * timeframesInScope;
 }
 
-function startReturnCheckInBackground(returnEnteredAtMs: number): void {
-  if (returnCheckInFlight) {
-    if (!returnCheckAlreadyRunningLogged) {
-      returnCheckAlreadyRunningLogged = true;
-      const skipLog = 'return_check_already_running';
-      console.log(`[ReturnCheck] ${skipLog}`);
-      appendCollectorLog('RETURN_CHECK_ALREADY_RUNNING', skipLog, 'warn');
+const returnCheckBackground = createReturnCheckBackground({
+  evaluateReconcile: evaluateReturnPendingRestReconcile,
+  countInScopeRestCalls: countReturnCheckInScopeRestCalls,
+  now: () => Date.now(),
+  log: (consoleMessage, collectorType, collectorMessage = consoleMessage, level) => {
+    if (collectorType === 'RETURN_CHECK_STALE_DISCARDED') {
+      console.warn(consoleMessage);
+    } else {
+      console.log(consoleMessage);
     }
-    return;
-  }
-  returnCheckAlreadyRunningLogged = false;
-  const fallbackSinceMs = fallbackActiveEnteredAtMs ?? returnEnteredAtMs;
-  const inScopeRestCalls = countReturnCheckInScopeRestCalls(fallbackSinceMs);
-  returnCheckBudgetMs = Math.max(
-    RETURN_CHECK_TIME_BUDGET_MS,
-    inScopeRestCalls * RETURN_CHECK_MS_PER_REST_CALL
-  );
-  const budgetLog = `return_check_budget: in_scope_rest_calls=${inScopeRestCalls} budget_ms=${returnCheckBudgetMs} (max(${RETURN_CHECK_TIME_BUDGET_MS}, ${inScopeRestCalls} x ${RETURN_CHECK_MS_PER_REST_CALL}))`;
-  console.log(`[ReturnCheck] ${budgetLog}`);
-  appendCollectorLog('RETURN_CHECK_BUDGET', budgetLog);
-  returnCheckInFlight = true;
-  returnCheckTimedOut = false;
-  returnCheckStartedAtMs = Date.now();
-  const startedAtMs = returnCheckStartedAtMs;
-  void (async () => {
-    try {
-      const result = await evaluateReturnPendingRestReconcile(returnEnteredAtMs);
-      result.durationMs = Date.now() - startedAtMs;
-      lastReturnCheckResult = result;
-      lastReturnCheckRestCallCount = result.returnCheckRestCallCount ?? 0;
-      if (!result.pass && result.reason) {
-        if (!returnBlockedLoggedReasons.has(result.reason)) {
-          returnBlockedLoggedReasons.add(result.reason);
-          const blockedLog = `return blocked: ${result.reason}`;
-          console.log(`[Failover] ${blockedLog}`);
-          appendCollectorLog('RETURN_BLOCKED', blockedLog, 'warn');
-        }
-      } else if (result.pass) {
-        returnBlockedLoggedReasons.clear();
-      }
-    } catch (err) {
-      const reason = `return_check_error:${err instanceof Error ? err.message : String(err)}`;
-      if (!returnBlockedLoggedReasons.has(reason)) {
-        returnBlockedLoggedReasons.add(reason);
-        console.log(`[Failover] return blocked: ${reason}`);
-        appendCollectorLog('RETURN_BLOCKED', `return blocked: ${reason}`, 'warn');
-      }
-      lastReturnCheckResult = { pass: false, reason, checkedPairs: 0, returnCheckRestCallCount: 0, failed: 1 };
-    } finally {
-      returnCheckInFlight = false;
-      returnCheckCompletedAtMs = Date.now();
-    }
-  })();
-}
-
-function resetReturnCheckBackground(): void {
-  returnCheckTimedOut = false;
-  returnCheckCompletedAtMs = 0;
-  lastReturnCheckResult = null;
-}
+    appendCollectorLog(collectorType, collectorMessage, level);
+  },
+  baseBudgetMs: RETURN_CHECK_TIME_BUDGET_MS,
+  msPerRestCall: RETURN_CHECK_MS_PER_REST_CALL,
+  returnBlockedLoggedReasons,
+  getFallbackActiveEnteredAtMs: () => fallbackActiveEnteredAtMs,
+});
 async function evaluateRealFailoverStateMachine(nowMs = Date.now()): Promise<void> {
   if (failoverEvalInFlight) return;
   failoverEvalInFlight = true;
@@ -1201,29 +1148,30 @@ async function evaluateRealFailoverStateMachine(nowMs = Date.now()): Promise<voi
     let restReconcilePass = false;
     let restReconcileCheckedPairs = 0;
     if (failoverState === 'RETURN_PENDING' && returnPendingEnteredAtMs !== null) {
+      const returnCheckState = returnCheckBackground.getState();
       const returnElapsed = nowMs - returnPendingEnteredAtMs;
       if (returnElapsed >= FAILOVER_RETURN_CONFIRMATION_MS) {
-        if (returnCheckInFlight) {
+        if (returnCheckState.inFlight) {
           // Scaled budget exceeded: stay RETURN_PENDING and log return_check_timeout once.
-          if (!returnCheckTimedOut && nowMs - returnCheckStartedAtMs > returnCheckBudgetMs) {
-            returnCheckTimedOut = true;
-            const timeoutLog = `return_check_timeout: exceeded ${returnCheckBudgetMs}ms budget after ${nowMs - returnCheckStartedAtMs}ms`;
+          if (!returnCheckState.timedOut && nowMs - returnCheckState.startedAtMs > returnCheckState.budgetMs) {
+            returnCheckState.timedOut = true;
+            const timeoutLog = `return_check_timeout: exceeded ${returnCheckState.budgetMs}ms budget after ${nowMs - returnCheckState.startedAtMs}ms`;
             console.log(`[Failover] ${timeoutLog}`);
             appendCollectorLog('RETURN_CHECK_TIMEOUT', timeoutLog, 'warn');
           }
-        } else if (lastReturnCheckResult) {
-          if (lastReturnCheckResult.pass) {
+        } else if (returnCheckState.lastResult) {
+          if (returnCheckState.lastResult.pass) {
             restReconcilePass = true;
-            restReconcileCheckedPairs = lastReturnCheckResult.checkedPairs;
-          } else if (nowMs - returnCheckCompletedAtMs < RETURN_CHECK_RETRY_INTERVAL_MS) {
+            restReconcileCheckedPairs = returnCheckState.lastResult.checkedPairs;
+          } else if (nowMs - returnCheckState.completedAtMs < RETURN_CHECK_RETRY_INTERVAL_MS) {
             // Recent failure: stay RETURN_PENDING and keep the recorded reason for this cycle.
-            restReconcileCheckedPairs = lastReturnCheckResult.checkedPairs;
+            restReconcileCheckedPairs = returnCheckState.lastResult.checkedPairs;
           } else {
             // Retry cooldown elapsed: re-run the reconcile so recovery is possible without forcing state.
-            startReturnCheckInBackground(returnPendingEnteredAtMs);
+            returnCheckBackground.start(returnPendingEnteredAtMs);
           }
         } else {
-          startReturnCheckInBackground(returnPendingEnteredAtMs);
+          returnCheckBackground.start(returnPendingEnteredAtMs);
         }
       }
     }
@@ -1278,13 +1226,14 @@ async function evaluateRealFailoverStateMachine(nowMs = Date.now()): Promise<voi
 
       // Rule R-5.9.X: a fresh return-pending cycle gets a fresh background reconcile.
       if (step.nextState === 'RETURN_PENDING' && prevState !== 'RETURN_PENDING') {
-        resetReturnCheckBackground();
+        returnCheckBackground.reset();
       }
 
       let logMsg = step.log;
       if (step.action === 'CONFIRM_PRIMARY_OK') {
-        const rc = lastReturnCheckResult;
-        logMsg = `Transitioned RETURN_PENDING -> PRIMARY_OK: REST reconcile passed (checked=${rc?.checked ?? 0}, skipped_contract_missing=${rc?.skippedContractMissing ?? 0}, skipped_no_data_both=${rc?.skippedNoDataBoth ?? 0}, failed=${rc?.failed ?? 0}, rest_calls=${rc?.returnCheckRestCallCount ?? lastReturnCheckRestCallCount}, duration_ms=${rc?.durationMs ?? 0})`;
+        const returnCheckState = returnCheckBackground.getState();
+        const rc = returnCheckState.lastResult;
+        logMsg = `Transitioned RETURN_PENDING -> PRIMARY_OK: REST reconcile passed (checked=${rc?.checked ?? 0}, skipped_contract_missing=${rc?.skippedContractMissing ?? 0}, skipped_no_data_both=${rc?.skippedNoDataBoth ?? 0}, failed=${rc?.failed ?? 0}, rest_calls=${rc?.returnCheckRestCallCount ?? returnCheckState.lastRestCallCount}, duration_ms=${rc?.durationMs ?? 0})`;
       }
       console.log(`[Failover] ${logMsg}`);
       appendCollectorLog('FAILOVER_STATE_CHANGED', logMsg);
@@ -1880,6 +1829,7 @@ async function updateMexcComponentHealth(
 async function refreshActiveInstrumentsCache(): Promise<void> {
   const result = await pool.query<{
     instrument_id: string;
+    display_symbol: string;
     mexc_symbol: string | null;
     binance_symbol: string | null;
     is_binance_fallback_eligible: boolean;
@@ -1888,6 +1838,7 @@ async function refreshActiveInstrumentsCache(): Promise<void> {
     `
       SELECT
         instrument_id,
+        display_symbol,
         mexc_symbol,
         binance_symbol,
         is_binance_fallback_eligible,
@@ -1909,6 +1860,7 @@ async function refreshActiveInstrumentsCache(): Promise<void> {
     const parsedSize = row.contract_size !== null ? Number(row.contract_size) : NaN;
     nextMap.set(row.mexc_symbol, {
       instrumentId: row.instrument_id,
+      displaySymbol: row.display_symbol,
       mexcSymbol: row.mexc_symbol,
       binanceSymbol: row.binance_symbol ?? null,
       isBinanceFallbackEligible: Boolean(row.is_binance_fallback_eligible && row.binance_symbol),
@@ -7271,6 +7223,13 @@ export type FinalEventOutcome =
   | 'SAME_LEVEL';
 
 const EVENT_UPDATED_WS_THROTTLE_MS = 1000;
+const CLUSTER_ENGINE_SETTINGS = Object.freeze({
+  market: 'CRYPTO',
+  mode: 'PERCENT',
+  preset: 'STANDARD',
+  levelTolerancePct: 0.25,
+  radarDistancePct: 2,
+});
 const EVENT_UPDATED_DB_FLUSH_THROTTLE_MS = 10_000;
 const OVERDUE_RESOLVER_INTERVAL_MS = 5 * 60 * 1000;
 const OVERDUE_RESOLVER_THRESHOLD_MS = 3 * 60 * 1000;
@@ -7383,6 +7342,7 @@ interface CachedLiquiditySnapshotRow {
 interface InMemoryActiveEvent {
   event_id: string;
   instrument_id: string;
+  symbol: string;
   market_type: 'CRYPTO' | 'FOREX';
   timeframe: AllCandleTimeframe;
   reference_side: ReferenceSide;
@@ -7459,6 +7419,141 @@ interface ResolutionRecord {
 
 // Reference candle cache keyed by `${instrumentId}|${timeframe}`
 const referenceCandlesCache = new Map<string, CachedReferenceCandle>();
+interface LiveClusterMember {
+  instrument_id: string;
+  symbol: string;
+  timeframe: AllCandleTimeframe;
+  reference_side: ReferenceSide;
+  reference_level: number;
+  reference_candle_close_time: string;
+}
+
+interface LiveCluster {
+  cluster_id: string;
+  cluster_status: 'ACTIVE';
+  instrument_id: string;
+  symbol: string;
+  member_count: number;
+  proximity_tolerance_pct: number;
+  anchor_price_low: number;
+  anchor_price_high: number;
+  distance_to_price: number;
+  current_price: number;
+  members: LiveClusterMember[];
+}
+
+const liveClustersById = new Map<string, LiveCluster>();
+
+function computeLiveClusters(): LiveCluster[] {
+  const levelsByInstrument = new Map<string, LiveClusterMember[]>();
+  for (const [instrumentId, ticker] of inMemoryTickers) {
+    const price = ticker.lastPrice;
+    if (!Number.isFinite(price) || price <= 0) continue;
+    const members: LiveClusterMember[] = [];
+    for (const timeframe of ALL_CANDLE_TIMEFRAMES) {
+      const candle = referenceCandlesCache.get(`${instrumentId}|${timeframe}`);
+      if (!candle) continue;
+      members.push({
+        instrument_id: instrumentId,
+        symbol: ticker.mexcSymbol,
+        timeframe,
+        reference_side: 'HIGH',
+        reference_level: candle.referenceHigh,
+        reference_candle_close_time: candle.referenceCandleCloseTimeIso,
+      });
+      members.push({
+        instrument_id: instrumentId,
+        symbol: ticker.mexcSymbol,
+        timeframe,
+        reference_side: 'LOW',
+        reference_level: candle.referenceLow,
+        reference_candle_close_time: candle.referenceCandleCloseTimeIso,
+      });
+    }
+    levelsByInstrument.set(instrumentId, members);
+  }
+
+  const clusters: LiveCluster[] = [];
+  for (const [instrumentId, unsortedMembers] of levelsByInstrument) {
+    const ticker = inMemoryTickers.get(instrumentId);
+    if (!ticker) continue;
+    const members = unsortedMembers
+      .filter((member) => Number.isFinite(member.reference_level) && member.reference_level > 0)
+      .sort((a, b) => a.reference_level - b.reference_level);
+    let group: LiveClusterMember[] = [];
+    const flushGroup = () => {
+      if (group.length < 2) {
+        group = [];
+        return;
+      }
+      const low = group[0].reference_level;
+      const high = group[group.length - 1].reference_level;
+      const price = ticker.lastPrice;
+      const distance = price >= low && price <= high
+        ? 0
+        : Math.min(...group.map((member) => Math.abs(price - member.reference_level)));
+      if ((distance / price) * 100 > CLUSTER_ENGINE_SETTINGS.radarDistancePct) {
+        group = [];
+        return;
+      }
+      const stableMembers = [...group].sort((a, b) =>
+        `${a.timeframe}|${a.reference_side}`.localeCompare(`${b.timeframe}|${b.reference_side}`)
+      );
+      const identity = stableMembers.map((member) => `${member.timeframe}|${member.reference_side}`).join(',');
+      const clusterId = `cl_${crypto.createHash('sha1').update(`${instrumentId}|${identity}`).digest('hex').slice(0, 16)}`;
+      clusters.push({
+        cluster_id: clusterId,
+        cluster_status: 'ACTIVE',
+        instrument_id: instrumentId,
+        symbol: ticker.mexcSymbol,
+        member_count: stableMembers.length,
+        proximity_tolerance_pct: CLUSTER_ENGINE_SETTINGS.levelTolerancePct,
+        anchor_price_low: low,
+        anchor_price_high: high,
+        distance_to_price: distance,
+        current_price: price,
+        members: stableMembers,
+      });
+      group = [];
+    };
+
+    for (const member of members) {
+      if (group.length === 0) {
+        group.push(member);
+        continue;
+      }
+      const previous = group[group.length - 1].reference_level;
+      const pairDistancePct = ((member.reference_level - previous) / previous) * 100;
+      if (pairDistancePct <= CLUSTER_ENGINE_SETTINGS.levelTolerancePct) {
+        group.push(member);
+      } else {
+        flushGroup();
+        group.push(member);
+      }
+    }
+    flushGroup();
+  }
+  return clusters;
+}
+
+function flushLiveClusterBroadcasts(): void {
+  const nextClusters = new Map(computeLiveClusters().map((cluster) => [cluster.cluster_id, cluster]));
+  for (const [clusterId, cluster] of nextClusters) {
+    const previous = liveClustersById.get(clusterId);
+    if (!previous) {
+      broadcastScannerMessage('CLUSTER_CREATED', cluster);
+    } else if (JSON.stringify(previous) !== JSON.stringify(cluster)) {
+      broadcastScannerMessage('CLUSTER_UPDATED', cluster);
+    }
+  }
+  for (const clusterId of liveClustersById.keys()) {
+    if (!nextClusters.has(clusterId)) {
+      broadcastScannerMessage('CLUSTER_REMOVED', { cluster_id: clusterId });
+    }
+  }
+  liveClustersById.clear();
+  for (const [clusterId, cluster] of nextClusters) liveClustersById.set(clusterId, cluster);
+}
 // Latest liquidity snapshot cache keyed by `${instrumentId}`
 const latestLiquiditySnapshotsByInstrument = new Map<string, CachedLiquiditySnapshotRow>();
 // Armed/unarmed state keyed by `${instrumentId}|${timeframe}|${side}`
@@ -7544,6 +7639,7 @@ function stripInternalActiveEventFields(ev: InMemoryActiveEvent): Record<string,
   return {
     event_id: ev.event_id,
     instrument_id: ev.instrument_id,
+    symbol: ev.symbol,
     market_type: ev.market_type,
     timeframe: ev.timeframe,
     reference_side: ev.reference_side,
@@ -7803,6 +7899,7 @@ async function loadActiveEventsFromDbOnStartup(): Promise<void> {
   const res = await pool.query<{
     event_id: string;
     instrument_id: string;
+    symbol: string;
     market_type: 'CRYPTO' | 'FOREX';
     timeframe: AllCandleTimeframe;
     reference_side: ReferenceSide;
@@ -7835,9 +7932,10 @@ async function loadActiveEventsFromDbOnStartup(): Promise<void> {
   }>(
     `
       SELECT
-        event_id,
-        instrument_id,
-        market_type,
+        active_events.event_id,
+        active_events.instrument_id,
+        instruments.display_symbol AS symbol,
+        active_events.market_type,
         timeframe,
         reference_side,
         reference_candle_open_time,
@@ -7867,6 +7965,7 @@ async function loadActiveEventsFromDbOnStartup(): Promise<void> {
         timeframe_health,
         data_quality
       FROM active_events
+      JOIN instruments ON instruments.instrument_id = active_events.instrument_id
     `
   );
 
@@ -7882,6 +7981,7 @@ async function loadActiveEventsFromDbOnStartup(): Promise<void> {
     const memEvent: InMemoryActiveEvent = {
       event_id: row.event_id,
       instrument_id: row.instrument_id,
+      symbol: row.symbol,
       market_type: row.market_type,
       timeframe: row.timeframe,
       reference_side: row.reference_side,
@@ -8288,6 +8388,7 @@ async function createActiveEventAndBroadcast(params: {
     const memEvent: InMemoryActiveEvent = {
       event_id: row.event_id,
       instrument_id: row.instrument_id,
+      symbol: meta.displaySymbol,
       market_type: row.market_type,
       timeframe: row.timeframe,
       reference_side: row.reference_side,
@@ -9118,6 +9219,7 @@ function flushThrottledEventBroadcasts(): void {
     broadcastScannerMessage('EVENT_UPDATED', {
       event_id: ev.event_id,
       instrument_id: ev.instrument_id,
+      symbol: ev.symbol,
       timeframe: ev.timeframe,
       reference_side: ev.reference_side,
       current_price: ev.current_price,
@@ -9398,6 +9500,7 @@ function startEventLifecycleTimers(): void {
   stopEventLifecycleTimers();
   eventUpdateBroadcastInterval = setInterval(() => {
     flushThrottledEventBroadcasts();
+    flushLiveClusterBroadcasts();
   }, EVENT_UPDATED_WS_THROTTLE_MS);
 
   eventUpdateDbFlushInterval = setInterval(() => {
@@ -9996,76 +10099,44 @@ async function startServer() {
     extraPayload?: Record<string, unknown>
   ) {
     try {
-      const [
-        eventsResult,
-        clustersResult,
-        membersResult,
-        providersResult,
-        dataQualityResult,
-      ] = await Promise.all([
+      const [eventsResult, providersResult, dataQualityResult] = await Promise.all([
         pool.query(`
           SELECT
-            event_id,
-            instrument_id,
-            market_type,
-            timeframe,
-            reference_side,
-            reference_candle_open_time,
-            reference_level,
-            reference_high,
-            reference_low,
-            forming_candle_open_time,
-            trigger_price,
-            current_price,
-            distance_pct,
-            distance_abs,
-            event_type,
-            lifecycle_state,
-            final_outcome,
-            recross_count,
-            detected_at,
-            last_updated_at,
-            resolved_at,
-            turnover_24h_usd,
-            open_interest_usd,
-            open_interest_contracts,
-            bid_depth_10_usd,
-            ask_depth_10_usd,
-            is_liquidity_qualified,
-            scanner_relevance_score,
-            source,
-            timeframe_health,
-            data_quality
+            active_events.event_id,
+            active_events.instrument_id,
+            instruments.display_symbol AS symbol,
+            active_events.market_type,
+            active_events.timeframe,
+            active_events.reference_side,
+            active_events.reference_candle_open_time,
+            active_events.reference_level,
+            active_events.reference_high,
+            active_events.reference_low,
+            active_events.forming_candle_open_time,
+            active_events.trigger_price,
+            active_events.current_price,
+            active_events.distance_pct,
+            active_events.distance_abs,
+            active_events.event_type,
+            active_events.lifecycle_state,
+            active_events.final_outcome,
+            active_events.recross_count,
+            active_events.detected_at,
+            active_events.last_updated_at,
+            active_events.resolved_at,
+            active_events.turnover_24h_usd,
+            active_events.open_interest_usd,
+            active_events.open_interest_contracts,
+            active_events.bid_depth_10_usd,
+            active_events.ask_depth_10_usd,
+            active_events.is_liquidity_qualified,
+            active_events.scanner_relevance_score,
+            active_events.source,
+            active_events.timeframe_health,
+            active_events.data_quality
           FROM active_events
-          ORDER BY scanner_relevance_score DESC, detected_at DESC
-        `),
-        pool.query(`
-          SELECT
-            cluster_id,
-            cluster_status,
-            member_count,
-            proximity_tolerance_pct,
-            anchor_price_low,
-            anchor_price_high,
-            created_at,
-            updated_at,
-            resolved_at
-          FROM event_clusters
-          ORDER BY updated_at DESC
-        `),
-        pool.query(`
-          SELECT
-            cluster_member_id,
-            cluster_id,
-            event_id,
-            instrument_id,
-            timeframe,
-            reference_side,
-            reference_level,
-            distance_to_cluster_readout_pct,
-            joined_at
-          FROM cluster_members
-          ORDER BY joined_at ASC
+          JOIN instruments ON instruments.instrument_id = active_events.instrument_id
+          ORDER BY active_events.scanner_relevance_score DESC, active_events.detected_at DESC
         `),
         pool.query(`
           SELECT DISTINCT ON (provider, component)
@@ -10101,17 +10172,7 @@ async function startServer() {
         `),
       ]);
 
-      const membersByClusterId = new Map<string, typeof membersResult.rows>();
-      for (const member of membersResult.rows) {
-        const list = membersByClusterId.get(member.cluster_id) || [];
-        list.push(member);
-        membersByClusterId.set(member.cluster_id, list);
-      }
-
-      const clusters = clustersResult.rows.map((cluster) => ({
-        ...cluster,
-        members: membersByClusterId.get(cluster.cluster_id) || [],
-      }));
+      const clusters = computeLiveClusters();
 
       res.json({
         events: eventsResult.rows,
@@ -10421,7 +10482,7 @@ async function startServer() {
 
   // TEST-ONLY: expose return-check REST call count (remove in 5.11)
   app.get('/api/v1/_test/founder-check-stats', (_req, res) => {
-    return res.json({ returnCheckRestCallCount: lastReturnCheckRestCallCount, testOnly: true });
+    return res.json({ returnCheckRestCallCount: returnCheckBackground.getState().lastRestCallCount, testOnly: true });
   });
 
   // Step 5.9.2b Failover State Machine Selftest endpoint

@@ -1,0 +1,301 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vite.config.ts:11:27). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+`server.hmr.protocol/host/port/path/clientPort/timeout/server` is deprecated. Use `server.ws.*` instead. Note that this option may be set by a plugin. Set VITE_DEPRECATION_TRACE=1 to see where it is called.
+(node:13640) Warning: SECURITY WARNING: The SSL modes 'prefer', 'require', and 'verify-ca' are treated as aliases for 'verify-full'.
+In the next major version (pg-connection-string v3.0.0 and pg v9.0.0), these modes will adopt standard libpq semantics, which have weaker security guarantees.
+
+To prepare for this change:
+- If you want the current behavior, explicitly use 'sslmode=verify-full'
+- If you want libpq compatibility now, use 'uselibpqcompat=true&sslmode=require'
+
+See https://www.postgresql.org/docs/current/libpq-ssl.html for libpq SSL mode definitions.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[Collector] GAP_DETECTED symbol=XAU_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ETH_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=XRP_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=BTC_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=MUSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ZEC_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=NEAR_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=SOXL_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=XAUT_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=WLD_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] Binance /fapi/v1/exchangeInfo request failed (fetch failed); continuing with MEXC only.
+[Collector] GAP_DETECTED symbol=SOL_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=SUI_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=QNT_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=SOXS_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=INJ_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=PEPE_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=TIA_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=SNDKSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=SKHYNIXSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=TAO_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ARB_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=USOIL_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ONDO_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=BTW_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=STRK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=KORU_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=MSTRSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=BAT_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=SILVER_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=HYPE_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ADA_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=DOT_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=OP_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=AVAX_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=SPY_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=FILECOIN_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=AAVE_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ZINC_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ENA_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ZRO_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=DOGE_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=MUU_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=EWY_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=NICKEL_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=FET_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=LINK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=PUMPFUN_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=SKHYSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=CRV_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=UNI_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=HBAR_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=TESLA_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=PONS_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=LDO_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=NIL_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=SPCXSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=JUP_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=SEI_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=UKOIL_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=LTC_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ATOM_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=GOOGLSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=RENDER_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=INTCSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ICP_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=NVIDIA_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=NAS100_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=SAMSUNGSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=MSFTSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=WAL_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=CRCLSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=AAPLSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=VVV_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=DASH_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=PENGU_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=QQQSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ASTER_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=SPX500_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=RAY_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ALGO_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=XLM_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=BNB_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=MAGIC_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=TRX_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ZKSYNC_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=PYTH_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=STX_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=KAS_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=SNXX_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=SPX_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ETHFI_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=XMR_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=FARTCOIN_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=NGAS_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ETC_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=W_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=DEEP_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=JASMY_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=METASTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=RLC_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=AVGOSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=BCH_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ORCLSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=CLAUDIA_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=LIT_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ALUMINUM_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=BSPSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=AMDSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=GALA_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=SAND_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=DRAM_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=PENDLE_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=APT_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=USELESS_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=PLTRSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=LEAD_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=RIVER_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=MUBARAK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=WIF_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=XPL_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=1000RATS_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=XPT_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=US30_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=GRASS_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ARCSOL_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ANTHROPIC_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=SQQQ_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=VIRTUAL_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=TRUMPOFFICIAL_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=S_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=1000BONK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=BR_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=MRVLSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=MOVR_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=POL_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=US_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=COPPER_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=DELLSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=SHIB_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ZEREBRO_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=TRUTH_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=SYRUP_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=NBISSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=PAXG_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=OGN_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=CC_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ZHIPUSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=WLFI_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=TRB_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=GRAM_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=TQQQ_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=VET_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=MARSCOIN_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=MONAD_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=CT_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=LONGXIA_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=RKLBSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=EIGEN_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=GPS_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=RSR_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=MNT_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=XDP_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=BLUR_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=XPD_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=CHIP_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=AERO_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=CAKE_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=CFX_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=LUNC_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=COINBASE_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=BEAT_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=LSK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=CBRSSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=CHZ_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=XTZ_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=DUSK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=DYDX_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=VELVET_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=LAB_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=TSMSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=IRENSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=FLUID_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ORDI_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=FLOKI_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=CKB_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=SKY_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ZEN_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=AVA_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=LITESTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] Startup gap check failed for MINA_USDT Month1: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for MINA_USDT Week1: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for MINA_USDT Day1: timeout exceeded when trying to connect
+[Collector] GAP_DETECTED symbol=SYN_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] Startup gap check failed for AR_USDT Month1: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for AR_USDT Hour4: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for LPT_USDT Hour4: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for LPT_USDT Week1: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for LPT_USDT Day1: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for LPT_USDT Month1: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for MRNASTOCK_USDT Hour4: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for MRNASTOCK_USDT Day1: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for MRNASTOCK_USDT Week1: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for MRNASTOCK_USDT Month1: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for KMNO_USDT Hour4: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for KMNO_USDT Month1: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for OGN_USDT Hour4: timeout exceeded when trying to connect
+[Collector] GAP_DETECTED symbol=PI_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=MINA_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] Startup gap check failed for ACE_USDT Hour4: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for ACE_USDT Month1: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for ACE_USDT Day1: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for ACE_USDT Week1: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for PUMPFUN_USDT Hour4: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for ZAMA_USDT Week1: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for ZAMA_USDT Hour4: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for ZAMA_USDT Month1: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for JASMY_USDT Hour4: timeout exceeded when trying to connect
+[Collector] Failed to sync KLINE_3M/6M/1Y health from KLINE_M: timeout exceeded when trying to connect
+[Collector] GAP_DETECTED symbol=AKE_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] Startup gap check failed for COHRSTOCK_USDT Hour4: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for COHRSTOCK_USDT Day1: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for COHRSTOCK_USDT Week1: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for COHRSTOCK_USDT Month1: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for RLC_USDT Hour4: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for CRV_USDT Hour4: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for CC_USDT Hour4: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for ATH_USDT Month1: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for ASTER_USDT Hour4: timeout exceeded when trying to connect
+[Collector] Failed to sync KLINE_3M/6M/1Y health from KLINE_M: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for CLAUDIA_USDT Hour4: timeout exceeded when trying to connect
+[Collector] GAP_DETECTED symbol=USDC_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ATH_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] Startup gap check failed for ALUMINUM_USDT Hour4: timeout exceeded when trying to connect
+[Collector] GAP_DETECTED symbol=JTO_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] Startup gap check failed for EGLD_USDT Month1: timeout exceeded when trying to connect
+[Collector] GAP_DETECTED symbol=ASMLSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=EGLD_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] Startup gap check failed for SAND_USDT Hour4: timeout exceeded when trying to connect
+[Collector] Startup gap check failed for ALGO_USDT Hour4: timeout exceeded when trying to connect
+[Collector] GAP_DETECTED symbol=APE_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=AXS_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ROBINHOOD_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=PLUME_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=CRWVSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=PHA_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=NMR_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=KIOXIASTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=NIGHT_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=AMZNSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=BRKBSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=CRO_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ONE_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=UVXY_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=FLOW_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=ENS_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=A_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=IONQSTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=RGTISTOCK_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=NEO_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=KAIA_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=UAI_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] GAP_DETECTED symbol=SAGA_USDT interval=Hour4 timeframe=4H stored_t=1792137600 (2026-10-16T08:00:00.000Z) expected_t=1792152000 (2026-10-16T12:00:00.000Z) current_t=1792166400
+[Collector] Close mismatch for ZAMA_USDT Hour4 (t=1792152000): REST wins over WS push. wsRaw={"tSec":1792152000,"o":0,"h":0,"l":0,"c":0,"q":0,"a":0} restRaw={"tSec":1792152000,"o":0.07728,"h":0.07773,"l":0.07529,"c":0.07565,"q":127630,"a":97720.5589} diffs=[{"field":"o","wsPushValue":0,"restValue":0.07728},{"field":"h","wsPushValue":0,"restValue":0.07773},{"field":"l","wsPushValue":0,"restValue":0.07529},{"field":"c","wsPushValue":0,"restValue":0.07565},{"field":"q","wsPushValue":0,"restValue":127630},{"field":"a","wsPushValue":0,"restValue":97720.5589}]
+[Collector] Close mismatch for MRNASTOCK_USDT Hour4 (t=1792152000): REST wins over WS push. wsRaw={"tSec":1792152000,"o":0,"h":0,"l":0,"c":0,"q":0,"a":0} restRaw={"tSec":1792152000,"o":236.34,"h":237.89,"l":209.37,"c":214.08,"q":11710747,"a":2564876.25431} diffs=[{"field":"o","wsPushValue":0,"restValue":236.34},{"field":"h","wsPushValue":0,"restValue":237.89},{"field":"l","wsPushValue":0,"restValue":209.37},{"field":"c","wsPushValue":0,"restValue":214.08},{"field":"q","wsPushValue":0,"restValue":11710747},{"field":"a","wsPushValue":0,"restValue":2564876.25431}]
+[Collector] Close mismatch for KMNO_USDT Hour4 (t=1792152000): REST wins over WS push. wsRaw={"tSec":1792152000,"o":0,"h":0,"l":0,"c":0,"q":0,"a":0} restRaw={"tSec":1792152000,"o":0.03871,"h":0.03936,"l":0.03802,"c":0.0381,"q":12122,"a":46921.463} diffs=[{"field":"o","wsPushValue":0,"restValue":0.03871},{"field":"h","wsPushValue":0,"restValue":0.03936},{"field":"l","wsPushValue":0,"restValue":0.03802},{"field":"c","wsPushValue":0,"restValue":0.0381},{"field":"q","wsPushValue":0,"restValue":12122},{"field":"a","wsPushValue":0,"restValue":46921.463}]
+[Collector] Close mismatch for RLC_USDT Hour4 (t=1792152000): REST wins over WS push. wsRaw={"tSec":1792152000,"o":0,"h":0,"l":0,"c":0,"q":0,"a":0} restRaw={"tSec":1792152000,"o":0.86,"h":0.8705,"l":0.8373,"c":0.8409,"q":464651,"a":397377.7411} diffs=[{"field":"o","wsPushValue":0,"restValue":0.86},{"field":"h","wsPushValue":0,"restValue":0.8705},{"field":"l","wsPushValue":0,"restValue":0.8373},{"field":"c","wsPushValue":0,"restValue":0.8409},{"field":"q","wsPushValue":0,"restValue":464651},{"field":"a","wsPushValue":0,"restValue":397377.7411}]
+[Collector] Close mismatch for SAND_USDT Hour4 (t=1792152000): REST wins over WS push. wsRaw={"tSec":1792152000,"o":0,"h":0,"l":0,"c":0,"q":0,"a":0} restRaw={"tSec":1792152000,"o":0.05518,"h":0.05543,"l":0.05398,"c":0.05419,"q":10462538,"a":573041.54458} diffs=[{"field":"o","wsPushValue":0,"restValue":0.05518},{"field":"h","wsPushValue":0,"restValue":0.05543},{"field":"l","wsPushValue":0,"restValue":0.05398},{"field":"c","wsPushValue":0,"restValue":0.05419},{"field":"q","wsPushValue":0,"restValue":10462538},{"field":"a","wsPushValue":0,"restValue":573041.54458}]
+node:events:487
+      throw er; // Unhandled 'error' event
+      ^
+
+Error: read ECONNRESET
+    at TLSWrap.onStreamRead (node:internal/stream_base_commons:216:20)
+Emitted 'error' event on Client instance at:
+    at Client._handleErrorEvent (C:\Users\Cypha-Camp Ent\Desktop\Portfolio Projects\LiquidityHunters_trading_terminal\HTF HL Scanner\node_modules\pg\lib\client.js:422:10)
+    at Connection.emit (node:events:509:28)
+    at TLSSocket.reportStreamError (C:\Users\Cypha-Camp Ent\Desktop\Portfolio Projects\LiquidityHunters_trading_terminal\HTF HL Scanner\node_modules\pg\lib\connection.js:59:12)
+    at TLSSocket.emit (node:events:509:28)
+    at emitErrorNT (node:internal/streams/destroy:170:8)
+    at emitErrorCloseNT (node:internal/streams/destroy:129:3)
+    at process.processTicksAndRejections (node:internal/process/task_queues:90:21) {
+  errno: -4077,
+  code: 'ECONNRESET',
+  syscall: 'read'
+}
+
+Node.js v24.18.0

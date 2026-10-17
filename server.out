@@ -1,0 +1,502 @@
+
+> react-example@0.0.0 dev
+> tsx server.ts
+
+5:38:26 PM [vite] (client) Re-optimizing dependencies because vite config has changed
+Server listening on http://0.0.0.0:3000
+[Collector] Starting collector bootstrap...
+5:38:27 PM [vite] (client) [optimizer] bundling dependencies...
+[Collector] Singleton lock (104729) acquired on fast-retry 1/30 (direct non-pooled connection).
+[Collector] Collector active and holding singleton lock.
+[Failover] State machine initialized to PRIMARY_OK on startup (is_fallback_active cleared). Primary=MEXC.
+[Collector] State machine initialized to PRIMARY_OK on startup (is_fallback_active cleared). Primary=MEXC.
+[Failover] Transitioned PRIMARY_OK -> FALLBACK_PENDING: all required streams UNAVAILABLE
+[Collector] Transitioned PRIMARY_OK -> FALLBACK_PENDING: all required streams UNAVAILABLE
+[Collector] Reloaded 353 active_events into memory on startup (all symbols start UNARMED).
+[Collector] K-line subscriptions synced (diff-only): trackedSymbols=228, added=228 (912 pairs), removed=0 (0 pairs)
+[Collector] Depth subscriptions synced: total=100, added=100, removed=0
+[GapReconcile] Starting startup background gap reconciliation run
+[Collector] Startup background gap reconciliation run initiated.
+[Collector] MEXC PRICE_WS connected (mexc-price-ws-1792168725144-1)
+[Collector] MEXC KLINE_WS connected (mexc-kline-ws-1792168725156-1, trackedSymbols=228)
+[Collector] MEXC DEPTH_WS connected (mexc-depth-ws-1792168725154-1, subscribedSymbols=100)
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[Failover] Transitioned FALLBACK_PENDING -> PRIMARY_OK: required stream recovered before 30s
+[Collector] Transitioned FALLBACK_PENDING -> PRIMARY_OK: required stream recovered before 30s
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_4H (4H): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_W (W): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_M (M): run already in progress
+[GapReconcile] Recovery hook skipped for KLINE_D (D): run already in progress
+[GapReconcile] Startup background gap run completed: detected 36, repaired 0
+[Collector] Startup background gap run completed: detected 36, repaired 0
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=1).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=1).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=1).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=2).
+[Collector] EVENT_CREATED id=dfcf8f60-5a1a-42e4-9049-29d1c922a4f2 symbol=WLD_USDT tf=D side=HIGH level=0.5118 trigger=0.512 forming_open=2026-10-16T00:00:00.000Z
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=3).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=4).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=5).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=6).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=7).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=8).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=9).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=10).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=11).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=12).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=13).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=14).
+[Collector] MEXC discovery completed: 1085 eligible active perpetuals upserted.
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=15).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=16).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=17).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=18).
+backfill_enqueue_db_timeout: CRYPTO:ZHIPUSTOCK_USDT_PERP
+[Collector] EVENT_CREATED id=72f36343-8e5c-4dc0-b83a-424e74ce36be symbol=DUSK_USDT tf=D side=HIGH level=0.12032 trigger=0.12039 forming_open=2026-10-16T00:00:00.000Z
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=19).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=20).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=21).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=22).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=23).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=24).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=25).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=26).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=27).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=28).
+[Collector] EVENT_CREATED id=0bc520dc-aa1c-4751-a84d-c24aa59f1a9c symbol=DOGE_USDT tf=W side=LOW level=0.08104 trigger=0.08103 forming_open=2026-10-12T00:00:00.000Z
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=29).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=30).
+[Collector] EVENT_CREATED id=3fd19111-d722-4a91-8d3f-d485bc146c55 symbol=EGLD_USDT tf=D side=HIGH level=3.706 trigger=3.708 forming_open=2026-10-16T00:00:00.000Z
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=31).
+[Collector] Enqueued 1 liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=32).
+[Collector] EVENT_CREATED id=9359e4ce-b571-42b7-a936-4795359fe18a symbol=NAS100_USDT tf=4H side=LOW level=29468 trigger=29463 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=e23bee9d-e600-4676-a1cb-4096198d0d64 symbol=MSFTSTOCK_USDT tf=4H side=LOW level=529.2 trigger=529.14 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=85c361e1-4f07-4b50-b295-2ef3f56f8204 symbol=TQQQ_USDT tf=4H side=LOW level=70.32 trigger=70.31 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=1aeccd42-4206-47e5-a58d-5a3953dc18fc symbol=CBRSSTOCK_USDT tf=4H side=LOW level=131.19 trigger=131.15 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=9236c0ce-2009-4e5b-8a69-2e882d218acf symbol=TIA_USDT tf=4H side=LOW level=0.6842 trigger=0.6841 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=75e56c1e-edd6-4771-97b6-d45d155fcebc symbol=RIVER_USDT tf=D side=HIGH level=1.123 trigger=1.124 forming_open=2026-10-16T00:00:00.000Z
+[Collector] EVENT_CREATED id=359276a1-5bf7-4957-a73f-4ddbf3e67cf5 symbol=INJ_USDT tf=4H side=LOW level=8.862 trigger=8.855 forming_open=2026-10-16T16:00:00.000Z
+[Collector] K-line backfill queue drained (completedInstruments=34).
+[Collector] EVENT_CREATED id=67beb5d1-b6b4-4dc1-94da-4437982ed668 symbol=VVV_USDT tf=4H side=LOW level=23.427 trigger=23.426 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=bdf4b684-15c5-4a90-9dae-51cab55d32b1 symbol=ZRO_USDT tf=4H side=LOW level=2.0973 trigger=2.0962 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=0d72494c-9265-420b-b179-f0eef04b3ea0 symbol=CRO_USDT tf=4H side=LOW level=0.05802 trigger=0.05801 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=bf765e5c-c45f-4264-a573-d7ec70d66d1c symbol=US_USDT tf=4H side=LOW level=0.006873 trigger=0.006861 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=c8b49410-b318-4ec6-adea-5291ab8a82db symbol=RKLBSTOCK_USDT tf=4H side=LOW level=51.97 trigger=51.96 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=6761c072-35c7-45a9-8499-516ff367c69a symbol=TQQQ_USDT tf=D side=LOW level=70.18 trigger=70.16 forming_open=2026-10-16T00:00:00.000Z
+[Collector] EVENT_CREATED id=03c44cd6-2d6a-4910-8ff7-fca1ef882bbf symbol=ZKSYNC_USDT tf=4H side=LOW level=0.01679 trigger=0.016787 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=54aa2fa1-f98a-4b2b-8510-d742d2387c56 symbol=IRENSTOCK_USDT tf=4H side=LOW level=27.86 trigger=27.85 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=14ecc017-012a-4438-b6aa-2945f42feb4b symbol=SQQQ_USDT tf=D side=HIGH level=38.04 trigger=38.07 forming_open=2026-10-16T00:00:00.000Z
+[Collector] EVENT_CREATED id=1274dc0e-325c-4a70-bb85-21b8e5e20de7 symbol=QQQSTOCK_USDT tf=D side=LOW level=717.02 trigger=717 forming_open=2026-10-16T00:00:00.000Z
+[Collector] EVENT_CREATED id=fc6f5c3e-e58d-49a7-bc2f-05a05e955023 symbol=KIOXIASTOCK_USDT tf=4H side=LOW level=82.55 trigger=82.53 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=9eeb025b-3cbf-4000-9be3-d8d2ef9ce0c6 symbol=AAVE_USDT tf=4H side=LOW level=157.19 trigger=157.18 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=1865d25e-2e98-4811-b06d-5a378b8373e9 symbol=PENDLE_USDT tf=D side=HIGH level=2.1156 trigger=2.1166 forming_open=2026-10-16T00:00:00.000Z
+[Collector] EVENT_CREATED id=ba0bf8be-bf94-4a09-ad10-3a46899ad855 symbol=TAO_USDT tf=4H side=LOW level=279.74 trigger=279.57 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=9fbe73aa-b8d3-44ca-8a05-3f5438f23eb4 symbol=LONGXIA_USDT tf=4H side=HIGH level=0.02803 trigger=0.02804 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=b491fc58-2613-482c-b1fc-41ed73cec88a symbol=ZEC_USDT tf=4H side=LOW level=1180.2 trigger=1175.17 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=e5fd2aff-981e-4e69-b569-bf6da7af906f symbol=LIT_USDT tf=4H side=LOW level=3.0859 trigger=3.0824 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=60d0d9af-89ea-4d80-b962-f96320fa0373 symbol=EIGEN_USDT tf=4H side=LOW level=0.2496 trigger=0.2492 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=1318a4bd-6a35-4c5d-8cee-5d9e73aadc9f symbol=PONS_USDT tf=4H side=LOW level=0.327 trigger=0.3267 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=53a4b77e-464c-4016-81da-207bddce620d symbol=AVAX_USDT tf=D side=HIGH level=10.086 trigger=10.089 forming_open=2026-10-16T00:00:00.000Z
+[Collector] EVENT_CREATED id=4f9ec5e4-8bb2-45d2-9be3-bb05f1bcd39c symbol=CHIP_USDT tf=4H side=LOW level=0.04615 trigger=0.04609 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=91d47644-305d-4440-95e2-021c598180bc symbol=ANTHROPIC_USDT tf=4H side=LOW level=1870.05 trigger=1869.83 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=a0c9e687-7b9f-4148-a703-b731a65a62b5 symbol=VIRTUAL_USDT tf=4H side=LOW level=0.6702 trigger=0.67 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=b3bf8b92-0fdd-4409-a015-c3feb92f8852 symbol=OP_USDT tf=4H side=LOW level=0.13791 trigger=0.1379 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=459abc5b-bb23-4b8a-aa1b-cbfee735494d symbol=PLTRSTOCK_USDT tf=4H side=LOW level=187.41 trigger=187.33 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=592aa090-1510-430c-9911-f3d2600887cd symbol=PLUME_USDT tf=4H side=LOW level=0.01883 trigger=0.01881 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=2a85b5e8-c079-4cd7-b777-43d530bbf112 symbol=ARB_USDT tf=4H side=LOW level=0.19384 trigger=0.19379 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=7b47e355-b87b-4b85-bfbd-6095f2e0d404 symbol=TRX_USDT tf=4H side=LOW level=0.33442 trigger=0.3344 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=80f32787-1123-4d74-838d-11476e0a2355 symbol=ENS_USDT tf=4H side=LOW level=5.691 trigger=5.689 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=3736b3d3-8f63-4304-b160-e8b4a5f55c9f symbol=JUP_USDT tf=4H side=LOW level=0.3007 trigger=0.3006 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_RESOLVED id=7e3735f9-0ac0-4ae7-8ee8-e2f4bcc0818a instrument=CRYPTO:MONAD_USDT_PERP symbol=MONAD_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.02318 close=0.02261
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:MONAD_USDT_PERP symbol=MONAD_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_CREATED id=8da186b3-97d1-43bd-9cc4-bca404dfc9b3 symbol=RIVER_USDT tf=4H side=LOW level=1.115 trigger=1.114 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=f64cc152-65ab-4df1-a632-fd51c344970f symbol=XPD_USDT tf=4H side=LOW level=1124.68 trigger=1124.56 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_RESOLVED id=d05c1896-abb8-4581-b30d-774403790c49 instrument=CRYPTO:XMR_USDT_PERP symbol=XMR_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=559.07 close=548.71
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:XMR_USDT_PERP symbol=XMR_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=f31aad2f-6c08-4e1f-80a4-4478bc02370c instrument=CRYPTO:TAO_USDT_PERP symbol=TAO_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=286.12 close=280.62
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:TAO_USDT_PERP symbol=TAO_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_CREATED id=4e7653fb-1b25-4873-b0f9-690c7a5b2f79 symbol=SYRUP_USDT tf=4H side=LOW level=0.2025 trigger=0.2024 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_RESOLVED id=91cd0869-ae8d-4161-86b8-038eddee85ed instrument=CRYPTO:LONGXIA_USDT_PERP symbol=LONGXIA_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.02751 close=0.02749
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:LONGXIA_USDT_PERP symbol=LONGXIA_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=4b59a9d4-c2bb-4b28-8544-64a8a6c4c8ab instrument=CRYPTO:BTC_USDT_PERP symbol=BTC_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=81794 close=81322.5
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:BTC_USDT_PERP symbol=BTC_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=b3df1ba6-5272-4e47-8e13-f2bbd6e14bfa instrument=CRYPTO:W_USDT_PERP symbol=W_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.014489 close=0.014389
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:W_USDT_PERP symbol=W_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=d2e7dd3a-9715-4ca6-9a83-ce5ea64a9408 instrument=CRYPTO:XAUT_USDT_PERP symbol=XAUT_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=4167.1 close=4163.09
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:XAUT_USDT_PERP symbol=XAUT_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_CREATED id=d9cb744f-abb6-437a-9c09-23ee28b91868 symbol=ARCSOL_USDT tf=4H side=LOW level=0.03513 trigger=0.03512 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_RESOLVED id=6e06396b-2e2c-423a-80e0-2ea403c8be86 instrument=CRYPTO:VIRTUAL_USDT_PERP symbol=VIRTUAL_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.6877 close=0.6719
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:VIRTUAL_USDT_PERP symbol=VIRTUAL_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=78b10ca0-1262-428d-ab7e-b0bf25f044ee instrument=CRYPTO:ORCLSTOCK_USDT_PERP symbol=ORCLSTOCK_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=133.45 close=129.77
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:ORCLSTOCK_USDT_PERP symbol=ORCLSTOCK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=0fab9dea-6a4f-4766-b410-f1dfded8864e instrument=CRYPTO:TIA_USDT_PERP symbol=TIA_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=0.7035 close=0.6988
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:TIA_USDT_PERP symbol=TIA_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_CREATED id=77057df4-8afd-4798-9a83-14720ea39e80 symbol=RENDER_USDT tf=4H side=LOW level=1.916 trigger=1.915 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_RESOLVED id=f0b84f56-8605-4dce-85b7-01b9296e6132 instrument=CRYPTO:SPX500_USDT_PERP symbol=SPX500_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=7745.5 close=7699
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:SPX500_USDT_PERP symbol=SPX500_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=f42360cc-f1d3-4aad-a240-c9f488784f4b instrument=CRYPTO:ARCSOL_USDT_PERP symbol=ARCSOL_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=0.0404 close=0.03531
+[Collector] EVENT_CREATED id=f4d965e5-7367-4736-88cb-cd0a680902b5 symbol=MOVR_USDT tf=4H side=HIGH level=1.4162 trigger=1.4189 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:ARCSOL_USDT_PERP symbol=ARCSOL_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=329a84e1-4717-4a03-9db5-af7cb5a666c0 instrument=CRYPTO:SNDKSTOCK_USDT_PERP symbol=SNDKSTOCK_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=1359.91 close=1335.53
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:SNDKSTOCK_USDT_PERP symbol=SNDKSTOCK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_OVERDUE_WAITING instrument=CRYPTO:ZAMA_USDT_PERP symbol=ZAMA_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z close=2026-10-16T16:00:00.000Z (enqueuing REST close confirmation)
+[Collector] EVENT_RESOLVED id=eaf48773-668f-485b-97ef-37602f931585 instrument=CRYPTO:MUBARAK_USDT_PERP symbol=MUBARAK_USDT timeframe=4H side=LOW outcome="LOW SWEEP" level=0.05574 close=0.05576
+[Collector] EVENT_RESOLVED id=7a9e5c22-2937-4508-86fb-360e1ceb82da instrument=CRYPTO:MUBARAK_USDT_PERP symbol=MUBARAK_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=0.05711 close=0.05576
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:MUBARAK_USDT_PERP symbol=MUBARAK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=2
+[Collector] EVENT_RESOLVED id=9c66e704-1796-4b6b-aa1a-37dfb86c3285 instrument=CRYPTO:ZAMA_USDT_PERP symbol=ZAMA_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=0.07732 close=0.07565
+[Collector] EVENT_RESOLVED id=c0f2f997-9ae4-42d2-b8fa-c0ec55ea681f instrument=CRYPTO:AERO_USDT_PERP symbol=AERO_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.9135 close=0.8752
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:AERO_USDT_PERP symbol=AERO_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=cadd2e18-7b38-4d5f-812c-3a7008e56e87 instrument=CRYPTO:ZHIPUSTOCK_USDT_PERP symbol=ZHIPUSTOCK_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=65.73 close=65.53
+[Collector] EVENT_RESOLVED id=1ff2e0ac-2077-4b82-b122-314a4c1589ba instrument=CRYPTO:ZHIPUSTOCK_USDT_PERP symbol=ZHIPUSTOCK_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=66.11 close=65.53
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:ZHIPUSTOCK_USDT_PERP symbol=ZHIPUSTOCK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=2
+[Collector] EVENT_RESOLVED id=af202a36-d04e-4caf-97b6-a10a26adcda8 instrument=CRYPTO:AVA_USDT_PERP symbol=AVA_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=0.2896 close=0.274
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:AVA_USDT_PERP symbol=AVA_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=0cd3b1ce-b8c7-4080-92ff-675912f5397b instrument=CRYPTO:FET_USDT_PERP symbol=FET_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=0.2089 close=0.1996
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:FET_USDT_PERP symbol=FET_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=26c3a4f8-b986-4b44-85be-f7053f57377f instrument=CRYPTO:CHIP_USDT_PERP symbol=CHIP_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.04913 close=0.04628
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:CHIP_USDT_PERP symbol=CHIP_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=b56c7a62-cff9-41fa-a9d9-0bc186568cdb instrument=CRYPTO:BSPSTOCK_USDT_PERP symbol=BSPSTOCK_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=55.97 close=48.29
+[Collector] EVENT_RESOLVED id=ff3d12db-87e0-47b9-8445-bcbf0493c5aa instrument=CRYPTO:BSPSTOCK_USDT_PERP symbol=BSPSTOCK_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=57.19 close=48.29
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:BSPSTOCK_USDT_PERP symbol=BSPSTOCK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=2
+[Collector] EVENT_OVERDUE_WAITING instrument=CRYPTO:MRNASTOCK_USDT_PERP symbol=MRNASTOCK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z close=2026-10-16T16:00:00.000Z (enqueuing REST close confirmation)
+[Collector] EVENT_RESOLVED id=6e4274b7-3d20-4484-962f-66c1349cee33 instrument=CRYPTO:ZKSYNC_USDT_PERP symbol=ZKSYNC_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.017224 close=0.016849
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:ZKSYNC_USDT_PERP symbol=ZKSYNC_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_OVERDUE_WAITING instrument=CRYPTO:KMNO_USDT_PERP symbol=KMNO_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z close=2026-10-16T16:00:00.000Z (enqueuing REST close confirmation)
+[Collector] EVENT_RESOLVED id=38414699-40dc-4c66-9a74-46d7ecaa3790 instrument=CRYPTO:MRNASTOCK_USDT_PERP symbol=MRNASTOCK_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=234.69 close=214.08
+[Collector] EVENT_RESOLVED id=0e8e1143-c9b4-4099-96ee-1d8cc721f666 instrument=CRYPTO:ALUMINUM_USDT_PERP symbol=ALUMINUM_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=3001.43 close=2996.17
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:ALUMINUM_USDT_PERP symbol=ALUMINUM_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=3050bc58-eeab-450d-a874-fa7cb68afa42 instrument=CRYPTO:KMNO_USDT_PERP symbol=KMNO_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.03871 close=0.0381
+[Collector] EVENT_RESOLVED id=8e1630f2-d277-473c-8f39-cfd1d7a9a73e instrument=CRYPTO:CT_USDT_PERP symbol=CT_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.37645 close=0.3654
+[Collector] CATCHUP EVENT_CREATED id=21ce0d3b-4d3d-48e6-9f7f-328f4e1d7a7f symbol=KMNO_USDT tf=4H side=LOW level=0.03802 trigger=0.03801 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:CT_USDT_PERP symbol=CT_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=5c3277e4-3275-4a82-ac22-6ee5bb29e838 instrument=CRYPTO:PHA_USDT_PERP symbol=PHA_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.05311 close=0.05115
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:PHA_USDT_PERP symbol=PHA_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=f2a107cd-56ff-4640-886a-cd25e14c8c8e instrument=CRYPTO:SHIB_USDT_PERP symbol=SHIB_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.000005128 close=0.000005077
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:SHIB_USDT_PERP symbol=SHIB_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_CREATED id=c037f8ef-8f9c-4b85-9eec-8a857a9427fd symbol=AKE_USDT tf=4H side=HIGH level=0.030019 trigger=0.030056 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_RESOLVED id=63833515-547a-479b-8c79-a23cd6ee78e6 instrument=CRYPTO:RGTISTOCK_USDT_PERP symbol=RGTISTOCK_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=12.297 close=12.068
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:RGTISTOCK_USDT_PERP symbol=RGTISTOCK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=8b8c2a82-d407-4ca8-b02f-6631f3557ea4 instrument=CRYPTO:DASH_USDT_PERP symbol=DASH_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=49.91 close=48.95
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:DASH_USDT_PERP symbol=DASH_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=19ba715a-b48a-4852-aafe-cfc042885022 instrument=CRYPTO:LUNC_USDT_PERP symbol=LUNC_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=0.00004889 close=0.00004775
+[Collector] EVENT_RESOLVED id=242d2a03-8842-458b-b606-640750090619 instrument=CRYPTO:LUNC_USDT_PERP symbol=LUNC_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.0000484 close=0.00004775
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:LUNC_USDT_PERP symbol=LUNC_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=2
+[Collector] EVENT_RESOLVED id=055768c1-3438-4cf7-ab10-3e92e4467af3 instrument=CRYPTO:ASMLSTOCK_USDT_PERP symbol=ASMLSTOCK_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=1675.76 close=1664.86
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:ASMLSTOCK_USDT_PERP symbol=ASMLSTOCK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=d14a98e3-b2e4-4fdb-9c2a-7691a8d5a404 instrument=CRYPTO:MSFTSTOCK_USDT_PERP symbol=MSFTSTOCK_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=540.04 close=529.39
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:MSFTSTOCK_USDT_PERP symbol=MSFTSTOCK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=aead8720-63d5-4e17-97fa-e2bbb33706bd instrument=CRYPTO:ALGO_USDT_PERP symbol=ALGO_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.11846 close=0.11723
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:ALGO_USDT_PERP symbol=ALGO_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=ceaac79a-8eef-44b3-b390-441690f13cbf instrument=CRYPTO:CKB_USDT_PERP symbol=CKB_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=0.001541 close=0.0014891
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:CKB_USDT_PERP symbol=CKB_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=9372b1ef-f22e-418f-a3ca-fe983f2e2a4e instrument=CRYPTO:ANTHROPIC_USDT_PERP symbol=ANTHROPIC_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=1897.48 close=1870.08
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:ANTHROPIC_USDT_PERP symbol=ANTHROPIC_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_CREATED id=78a8f9f3-e5a9-4b5a-b14c-29c96c363975 symbol=XPT_USDT tf=4H side=LOW level=1635.59 trigger=1635.55 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_RESOLVED id=49062bf7-a6af-447b-9577-3e4ba03aedd3 instrument=CRYPTO:XRP_USDT_PERP symbol=XRP_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=1.3317 close=1.3085
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:XRP_USDT_PERP symbol=XRP_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_CREATED id=ed74676f-7341-41d1-a560-3bccafcab3a9 symbol=KAIA_USDT tf=4H side=LOW level=0.04378 trigger=0.04376 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_RESOLVED id=a0a9a6b7-f1a2-4dc3-90b5-1e2270a6058d instrument=CRYPTO:NVIDIA_USDT_PERP symbol=NVIDIA_USDT timeframe=4H side=LOW outcome="LOW SWEEP" level=216.89 close=217.64
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:NVIDIA_USDT_PERP symbol=NVIDIA_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=2600e4fe-35a0-43bd-8326-38346452e6ce instrument=CRYPTO:XPT_USDT_PERP symbol=XPT_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=1648.9 close=1635.59
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:XPT_USDT_PERP symbol=XPT_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=26bab634-b7ec-4287-8c80-7a64256193db instrument=CRYPTO:PYTH_USDT_PERP symbol=PYTH_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.08844 close=0.08628
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:PYTH_USDT_PERP symbol=PYTH_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=c3f816b5-1c66-4809-8bba-1a9f107dd386 instrument=CRYPTO:GPS_USDT_PERP symbol=GPS_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=0.008391 close=0.008027
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:GPS_USDT_PERP symbol=GPS_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=05b87e08-5776-4915-87ba-35fc52eb713c instrument=CRYPTO:IONQSTOCK_USDT_PERP symbol=IONQSTOCK_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=33.43 close=32.08
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:IONQSTOCK_USDT_PERP symbol=IONQSTOCK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=91fbaecc-3f72-4523-aa03-9e1c6599ddf5 instrument=CRYPTO:BR_USDT_PERP symbol=BR_USDT timeframe=4H side=LOW outcome="LOW SWEEP" level=0.33032 close=0.46969
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:BR_USDT_PERP symbol=BR_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=8a5cf2ab-6d7f-4684-88bc-0e2d86902009 instrument=CRYPTO:CRV_USDT_PERP symbol=CRV_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=0.3528 close=0.346
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:CRV_USDT_PERP symbol=CRV_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=157e37b5-498d-4e94-858f-2f15b332a3e8 instrument=CRYPTO:GOOGLSTOCK_USDT_PERP symbol=GOOGLSTOCK_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=349.32 close=344.77
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:GOOGLSTOCK_USDT_PERP symbol=GOOGLSTOCK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_OVERDUE_WAITING instrument=CRYPTO:RLC_USDT_PERP symbol=RLC_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z close=2026-10-16T16:00:00.000Z (enqueuing REST close confirmation)
+[Collector] EVENT_RESOLVED id=a39d31f2-cd3b-4c3c-aa54-19a2e39c6752 instrument=CRYPTO:GRAM_USDT_PERP symbol=GRAM_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=1.381 close=1.362
+[Collector] EVENT_RESOLVED id=0912c1db-14b3-4092-88ab-598e78c9b52e instrument=CRYPTO:GRAM_USDT_PERP symbol=GRAM_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=1.393 close=1.362
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:GRAM_USDT_PERP symbol=GRAM_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=2
+[Collector] EVENT_RESOLVED id=d41dadc1-4021-4c7f-90b6-95473f52edbb instrument=CRYPTO:RLC_USDT_PERP symbol=RLC_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.8554 close=0.8409
+[Collector] CATCHUP EVENT_CREATED id=725e7c5e-1fbf-4738-9897-b29058a9d2ec symbol=RLC_USDT tf=4H side=LOW level=0.8373 trigger=0.8324 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_RESOLVED id=de9ce2b5-a75a-49d7-9f03-6264b1b01a1a instrument=CRYPTO:ROBINHOOD_USDT_PERP symbol=ROBINHOOD_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=104.13 close=100.88
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:ROBINHOOD_USDT_PERP symbol=ROBINHOOD_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=714d4b38-8589-4360-b435-03d4e57079d6 instrument=CRYPTO:KAIA_USDT_PERP symbol=KAIA_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=0.04485 close=0.04378
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:KAIA_USDT_PERP symbol=KAIA_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=fe1162cb-e78b-476c-aaae-3908dd212cff instrument=CRYPTO:ZEC_USDT_PERP symbol=ZEC_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=1220.06 close=1188.01
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:ZEC_USDT_PERP symbol=ZEC_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=32cb5e58-df7a-489d-87ea-0aa53663466a instrument=CRYPTO:SPX_USDT_PERP symbol=SPX_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.3474 close=0.3398
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:SPX_USDT_PERP symbol=SPX_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=53f30372-ece8-4bb6-bae7-5567e2ce0314 instrument=CRYPTO:XTZ_USDT_PERP symbol=XTZ_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.316 close=0.3132
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:XTZ_USDT_PERP symbol=XTZ_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_CREATED id=d196122e-f8d9-40ee-b20c-f1e71d2908ef symbol=SQQQ_USDT tf=4H side=HIGH level=37.97 trigger=38 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_RESOLVED id=ac84090f-870d-41d1-a755-725f17536730 instrument=CRYPTO:WIF_USDT_PERP symbol=WIF_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=0.205 close=0.1997
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:WIF_USDT_PERP symbol=WIF_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=ec301fc0-dd93-4d7b-88cb-c2356de82731 instrument=CRYPTO:UVXY_USDT_PERP symbol=UVXY_USDT timeframe=4H side=HIGH outcome="HIGH BREAK" level=16.22 close=16.72
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:UVXY_USDT_PERP symbol=UVXY_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_CREATED id=9cc97396-b819-4918-b86f-8436d6ed238a symbol=ROBINHOOD_USDT tf=4H side=LOW level=100.85 trigger=100.81 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_RESOLVED id=8772c1e1-a35a-4c17-9bc3-9ad767edb5df instrument=CRYPTO:PAXG_USDT_PERP symbol=PAXG_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=4176.18 close=4173.43
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:PAXG_USDT_PERP symbol=PAXG_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=cda17d1e-acc7-4280-a25b-dc5b3f354f75 instrument=CRYPTO:SOXL_USDT_PERP symbol=SOXL_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=102.72 close=100.15
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:SOXL_USDT_PERP symbol=SOXL_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=36b860df-9418-4630-855b-cfcf34ebb0ee instrument=CRYPTO:OP_USDT_PERP symbol=OP_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=0.14195 close=0.14
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:OP_USDT_PERP symbol=OP_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=7232dade-73d6-4ad3-9c93-c0d10231c315 instrument=CRYPTO:VVV_USDT_PERP symbol=VVV_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=24.265 close=23.453
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:VVV_USDT_PERP symbol=VVV_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=d316c959-ee29-4abf-b704-057e37be4b2d instrument=CRYPTO:BAT_USDT_PERP symbol=BAT_USDT timeframe=4H side=HIGH outcome="HIGH BREAK" level=0.20163 close=0.20503
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:BAT_USDT_PERP symbol=BAT_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=25e42637-c507-43c5-8a34-909f7ed33100 instrument=CRYPTO:SILVER_USDT_PERP symbol=SILVER_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=57.76 close=57.38
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:SILVER_USDT_PERP symbol=SILVER_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=ef61bb63-08f4-4dc4-bd0d-1882673741b6 instrument=CRYPTO:FILECOIN_USDT_PERP symbol=FILECOIN_USDT timeframe=4H side=HIGH outcome="HIGH BREAK" level=1.1647 close=1.1668
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:FILECOIN_USDT_PERP symbol=FILECOIN_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=94086b92-016b-4e5a-bd29-7a9a23d8a604 instrument=CRYPTO:SPCXSTOCK_USDT_PERP symbol=SPCXSTOCK_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=150.25 close=146.03
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:SPCXSTOCK_USDT_PERP symbol=SPCXSTOCK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=34dec300-d53f-4f04-aea8-876519adb141 instrument=CRYPTO:WLD_USDT_PERP symbol=WLD_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=0.5465 close=0.5087
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:WLD_USDT_PERP symbol=WLD_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=e5307a8d-f949-4b28-aa33-2294cf4d6143 instrument=CRYPTO:INTCSTOCK_USDT_PERP symbol=INTCSTOCK_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=94.07 close=91.53
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:INTCSTOCK_USDT_PERP symbol=INTCSTOCK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=81450a9b-5d85-40cc-b375-668a2624fd7d instrument=CRYPTO:STRK_USDT_PERP symbol=STRK_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.07595 close=0.07395
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:STRK_USDT_PERP symbol=STRK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=57935f38-2489-4ff8-83a9-ec1785cef06a instrument=CRYPTO:1000RATS_USDT_PERP symbol=1000RATS_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=0.01808 close=0.01786
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:1000RATS_USDT_PERP symbol=1000RATS_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=aa039776-8e89-4063-87b9-7261621ba0ec instrument=CRYPTO:1000BONK_USDT_PERP symbol=1000BONK_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.003096 close=0.00303
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:1000BONK_USDT_PERP symbol=1000BONK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=a20a3144-a342-4cc2-8856-f6d897d5dd90 instrument=CRYPTO:FARTCOIN_USDT_PERP symbol=FARTCOIN_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.15752 close=0.15472
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:FARTCOIN_USDT_PERP symbol=FARTCOIN_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=8cad808a-278e-4022-a881-5bc54818988a instrument=CRYPTO:ICP_USDT_PERP symbol=ICP_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=3.054 close=3.038
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:ICP_USDT_PERP symbol=ICP_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=aa3ac88c-ca91-4d13-8102-9b53551039dc instrument=CRYPTO:SPY_USDT_PERP symbol=SPY_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=773.63 close=769.07
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:SPY_USDT_PERP symbol=SPY_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=2eda342f-2f67-4e24-8384-bfd3abc75d05 instrument=CRYPTO:AAPLSTOCK_USDT_PERP symbol=AAPLSTOCK_USDT timeframe=4H side=HIGH outcome="HIGH BREAK" level=344.03 close=345.66
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:AAPLSTOCK_USDT_PERP symbol=AAPLSTOCK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=d93e8873-bfd7-40fd-b5ec-5ae5b3fd6f73 instrument=CRYPTO:NIGHT_USDT_PERP symbol=NIGHT_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.0426 close=0.04115
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:NIGHT_USDT_PERP symbol=NIGHT_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=cd12d370-27db-41ca-be32-ef473c473e21 instrument=CRYPTO:UAI_USDT_PERP symbol=UAI_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.318 close=0.3157
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:UAI_USDT_PERP symbol=UAI_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=0d61db66-6b7c-452b-90fb-7ef24371de92 instrument=CRYPTO:JUP_USDT_PERP symbol=JUP_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.3093 close=0.3008
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:JUP_USDT_PERP symbol=JUP_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=22997d08-4b6c-450d-af99-8aefa96b5a9f instrument=CRYPTO:NEO_USDT_PERP symbol=NEO_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=2.344 close=2.333
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:NEO_USDT_PERP symbol=NEO_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=d0267794-3df5-4f19-a0ce-0ef0ccfac3f9 instrument=CRYPTO:DOT_USDT_PERP symbol=DOT_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=1.1781 close=1.1708
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:DOT_USDT_PERP symbol=DOT_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=021ceeec-b416-4b6a-8252-342f9f0d258b instrument=CRYPTO:RKLBSTOCK_USDT_PERP symbol=RKLBSTOCK_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=55.18 close=51.97
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:RKLBSTOCK_USDT_PERP symbol=RKLBSTOCK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=65983373-db5f-415c-9f46-10281e33dec6 instrument=CRYPTO:SOXS_USDT_PERP symbol=SOXS_USDT timeframe=4H side=HIGH outcome="HIGH BREAK" level=45.73 close=46.73
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:SOXS_USDT_PERP symbol=SOXS_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=4e5eb40f-e175-4bd9-88ab-0a14b629b732 instrument=CRYPTO:APT_USDT_PERP symbol=APT_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=0.8863 close=0.8561
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:APT_USDT_PERP symbol=APT_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=907a6865-a2d0-4192-8e0a-04e6eca33c66 instrument=CRYPTO:AMZNSTOCK_USDT_PERP symbol=AMZNSTOCK_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=255.01 close=253.55
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:AMZNSTOCK_USDT_PERP symbol=AMZNSTOCK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=cfe1e333-b48c-47ae-9b9d-914ed5770fa4 instrument=CRYPTO:CHZ_USDT_PERP symbol=CHZ_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=0.01435 close=0.01415
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:CHZ_USDT_PERP symbol=CHZ_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=14bf3e82-fd7b-4220-ac24-765ab368a98e instrument=CRYPTO:SAMSUNGSTOCK_USDT_PERP symbol=SAMSUNGSTOCK_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=161.63 close=159.83
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:SAMSUNGSTOCK_USDT_PERP symbol=SAMSUNGSTOCK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=5121b32c-5678-44e3-a903-bf91419dda91 instrument=CRYPTO:ETHFI_USDT_PERP symbol=ETHFI_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.6924 close=0.6884
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:ETHFI_USDT_PERP symbol=ETHFI_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=910019a7-cef9-422b-8603-814d796b3cd4 instrument=CRYPTO:ORDI_USDT_PERP symbol=ORDI_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=3.953 close=3.902
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:ORDI_USDT_PERP symbol=ORDI_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=3c4984cc-85ba-4a80-826b-73aa5787d01a instrument=CRYPTO:LDO_USDT_PERP symbol=LDO_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.4088 close=0.4007
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:LDO_USDT_PERP symbol=LDO_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=5a5a8227-7296-422b-b17a-12353e3c3022 instrument=CRYPTO:COINBASE_USDT_PERP symbol=COINBASE_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=180.31 close=178.56
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:COINBASE_USDT_PERP symbol=COINBASE_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=bc9ba961-ba0a-4002-b17b-0aee39a386d0 instrument=CRYPTO:ENS_USDT_PERP symbol=ENS_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=5.81 close=5.692
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:ENS_USDT_PERP symbol=ENS_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=f63d768d-8c60-414f-8bef-cf5734a26e80 instrument=CRYPTO:CRCLSTOCK_USDT_PERP symbol=CRCLSTOCK_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=86.33 close=84.51
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:CRCLSTOCK_USDT_PERP symbol=CRCLSTOCK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=3e0805f0-d844-4a4d-a756-b8d9cac10c76 instrument=CRYPTO:LITESTOCK_USDT_PERP symbol=LITESTOCK_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=861.38 close=837.45
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:LITESTOCK_USDT_PERP symbol=LITESTOCK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=f55bb313-2d9f-40f2-b797-987e7b1fb496 instrument=CRYPTO:ONDO_USDT_PERP symbol=ONDO_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.4668 close=0.4571
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:ONDO_USDT_PERP symbol=ONDO_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=536fe7bd-0872-4a0e-a4b4-86b398597a34 instrument=CRYPTO:IRENSTOCK_USDT_PERP symbol=IRENSTOCK_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=29.26 close=27.86
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:IRENSTOCK_USDT_PERP symbol=IRENSTOCK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=8651452d-41de-4ba9-b340-bd9b389feede instrument=CRYPTO:XPD_USDT_PERP symbol=XPD_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=1133.4 close=1124.69
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:XPD_USDT_PERP symbol=XPD_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=2166fa0e-4651-49d9-af96-1705c1421739 instrument=CRYPTO:CRO_USDT_PERP symbol=CRO_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=0.05952 close=0.0581
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:CRO_USDT_PERP symbol=CRO_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=346a1ee1-5f14-4eaa-b8a5-5d9a99f45e13 instrument=CRYPTO:VELVET_USDT_PERP symbol=VELVET_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.07448 close=0.07258
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:VELVET_USDT_PERP symbol=VELVET_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=de20fa92-8d71-4f04-a096-d549286a9af7 instrument=CRYPTO:AAVE_USDT_PERP symbol=AAVE_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=160.25 close=157.28
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:AAVE_USDT_PERP symbol=AAVE_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_OVERDUE_WAITING instrument=CRYPTO:SAND_USDT_PERP symbol=SAND_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z close=2026-10-16T16:00:00.000Z (enqueuing REST close confirmation)
+[Collector] EVENT_RESOLVED id=f94a3ecc-2f0e-40a0-98b2-2cdeac432f2c instrument=CRYPTO:EIGEN_USDT_PERP symbol=EIGEN_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=0.2582 close=0.2512
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:EIGEN_USDT_PERP symbol=EIGEN_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=e5618628-3d19-416a-8b7b-7c4db401524f instrument=CRYPTO:LINK_USDT_PERP symbol=LINK_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=12.545 close=12.317
+[Collector] EVENT_RESOLVED id=d5f9aa53-8891-43c1-aee4-2905aec74338 instrument=CRYPTO:SAND_USDT_PERP symbol=SAND_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=0.05485 close=0.05419
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:LINK_USDT_PERP symbol=LINK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=e6d516ac-93b0-4b8f-96ed-f385620db167 instrument=CRYPTO:US30_USDT_PERP symbol=US30_USDT timeframe=4H side=HIGH outcome="HIGH SWEEP" level=52403.29 close=52184.17
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:US30_USDT_PERP symbol=US30_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_CREATED id=ed05ce9c-adce-4676-baf8-f0135adbf0e2 symbol=SAMSUNGSTOCK_USDT tf=4H side=LOW level=159.47 trigger=159.43 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_RESOLVED id=f73289e3-7555-498c-b2e4-1ae0c6d072b2 instrument=CRYPTO:PLTRSTOCK_USDT_PERP symbol=PLTRSTOCK_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=201.13 close=187.93
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:PLTRSTOCK_USDT_PERP symbol=PLTRSTOCK_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=415ca6a5-89a4-42b0-967a-960349090980 instrument=CRYPTO:ATOM_USDT_PERP symbol=ATOM_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=1.755 close=1.74
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:ATOM_USDT_PERP symbol=ATOM_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_RESOLVED id=fd66ec66-e0a1-4fa2-9552-06dcede665b8 instrument=CRYPTO:LTC_USDT_PERP symbol=LTC_USDT timeframe=4H side=LOW outcome="LOW BREAK" level=60.67 close=59.86
+[Collector] EVENT_OVERDUE_RESOLVED instrument=CRYPTO:LTC_USDT_PERP symbol=LTC_USDT timeframe=4H forming_open=2026-10-16T12:00:00.000Z resolvedCount=1
+[Collector] EVENT_CREATED id=2984892f-76f0-4663-b3d1-114fe36e01ee symbol=KORU_USDT tf=4H side=LOW level=11.17 trigger=11.16 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=f8309ef8-2c0d-4ccc-ad27-b88e87eb31ad symbol=SILVER_USDT tf=4H side=LOW level=57.36 trigger=57.35 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=990ac177-cb4a-4fd8-ab65-352458da7b10 symbol=EWY_USDT tf=4H side=LOW level=152.94 trigger=152.83 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=623fb65f-7687-4d37-807f-b6ff10cf1964 symbol=COINBASE_USDT tf=4H side=LOW level=178.12 trigger=178.03 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=e4e296c3-14e8-41bc-ae9a-445b26d2d757 symbol=IONQSTOCK_USDT tf=4H side=LOW level=31.97 trigger=31.96 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=07a6dc20-d846-48fb-9db0-6a57a2961f16 symbol=WLD_USDT tf=4H side=LOW level=0.5063 trigger=0.5056 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=1abadb37-542d-498e-b8d8-f70a976cfd39 symbol=A_USDT tf=4H side=LOW level=0.10221 trigger=0.10212 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=095f0138-0157-4ed3-bc31-c853e782dd33 symbol=APT_USDT tf=4H side=LOW level=0.8482 trigger=0.8475 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=0cdc4b43-135a-4337-b93c-84111626d716 symbol=AVAX_USDT tf=4H side=LOW level=10.068 trigger=10.044 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=4a939168-bd9b-4bd0-94eb-f1d21d97ff82 symbol=RAY_USDT tf=4H side=LOW level=1.8425 trigger=1.8415 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=fd81fac3-0216-4409-ae4a-ce1e1fa3cf1f symbol=BEAT_USDT tf=4H side=LOW level=0.07584 trigger=0.0758 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=05e0d7bf-90ea-4eb3-959d-4605362af277 symbol=DEEP_USDT tf=4H side=LOW level=0.02191 trigger=0.02189 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=00658eb8-433f-454f-b1c9-8917b102ceeb symbol=TRUMPOFFICIAL_USDT tf=4H side=LOW level=1.813 trigger=1.812 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=f554af54-9124-4437-9ed2-0d00c52ce59d symbol=FLOW_USDT tf=4H side=LOW level=0.03177 trigger=0.03176 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=9158c083-33e7-45b0-a1be-debf8bf38754 symbol=NEO_USDT tf=4H side=LOW level=2.327 trigger=2.326 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=f198d9a7-d900-47d0-b779-cf79fca90849 symbol=LDO_USDT tf=4H side=LOW level=0.3992 trigger=0.3988 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=1b9f644c-e25d-4f38-9167-0f24966eef00 symbol=FARTCOIN_USDT tf=4H side=LOW level=0.15385 trigger=0.15352 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=e2ee7aef-60eb-41c6-a368-2997668f8292 symbol=POL_USDT tf=W side=LOW level=0.09446 trigger=0.09442 forming_open=2026-10-12T00:00:00.000Z
+[Collector] EVENT_CREATED id=fb495a69-311d-4a9c-8f73-80b21bce7239 symbol=HYPE_USDT tf=4H side=LOW level=78.767 trigger=78.765 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=4e464cca-ed91-4e2e-a8af-d8a3617e0a3b symbol=DYDX_USDT tf=4H side=LOW level=0.1231 trigger=0.123 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=76dffa3f-af61-4641-8791-80de78d9438d symbol=NAS100_USDT tf=D side=LOW level=29424 trigger=29416 forming_open=2026-10-16T00:00:00.000Z
+[Collector] EVENT_CREATED id=22437cde-2687-4c93-bab4-054c88ccff36 symbol=WIF_USDT tf=4H side=LOW level=0.1989 trigger=0.1987 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=d7c63168-82ed-4f80-b5e3-9d3dde12c6ff symbol=SUI_USDT tf=4H side=LOW level=1.0188 trigger=1.0187 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=73998b1b-2b08-45ca-b6cc-c8c20d5e75f7 symbol=UAI_USDT tf=4H side=LOW level=0.3152 trigger=0.315 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=4e0e4d47-8a7a-4fae-a464-6d7106f707b0 symbol=PENGU_USDT tf=W side=LOW level=0.007558 trigger=0.007553 forming_open=2026-10-12T00:00:00.000Z
+[Collector] EVENT_CREATED id=b34e64d2-da97-4489-a0f7-d9d9d9af8b5b symbol=UVXY_USDT tf=D side=HIGH level=17.5 trigger=17.51 forming_open=2026-10-16T00:00:00.000Z
+[Collector] EVENT_CREATED id=377d059c-b9eb-4b08-bebf-c66632eb8d05 symbol=TRUMPOFFICIAL_USDT tf=M side=LOW level=1.812 trigger=1.811 forming_open=2026-10-01T00:00:00.000Z
+[Collector] EVENT_CREATED id=dda0689c-e8b2-4ce3-a3e5-3006d1519f59 symbol=SYN_USDT tf=4H side=LOW level=0.178 trigger=0.1778 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=88283a5b-c0b3-4dbc-b840-db9da03474ac symbol=FET_USDT tf=4H side=LOW level=0.1987 trigger=0.1986 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=3046a6a5-3d33-4bb4-a8e2-2f289fb45fce symbol=BTW_USDT tf=D side=LOW level=1.8054 trigger=1.8047 forming_open=2026-10-16T00:00:00.000Z
+[Collector] EVENT_CREATED id=2346134b-f9ed-4fe3-b629-a8acf5f8b69d symbol=XRP_USDT tf=4H side=LOW level=1.3067 trigger=1.3064 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=6715fe15-fd84-4ab6-91bd-82be58f82ea6 symbol=DOT_USDT tf=D side=HIGH level=1.1646 trigger=1.1651 forming_open=2026-10-16T00:00:00.000Z
+[Collector] EVENT_CREATED id=91a73985-3f39-4be5-9e4c-537d1928119b symbol=ENA_USDT tf=4H side=LOW level=0.19894 trigger=0.1989 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=a167d36c-4a06-4fc5-b229-85a8ba78582c symbol=STX_USDT tf=4H side=LOW level=0.3932 trigger=0.3922 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=09c7faa0-2f8b-49ba-aaed-473bf4a038dd symbol=ZEREBRO_USDT tf=4H side=LOW level=0.035756 trigger=0.035751 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=d2d3b772-09ed-4f5a-aa8b-5225350a55da symbol=DOT_USDT tf=4H side=LOW level=1.1622 trigger=1.1612 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=20fc89f0-5876-4b45-ad65-9e6e15d5809b symbol=ONDO_USDT tf=4H side=LOW level=0.4537 trigger=0.4534 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=2750d4d7-f6e1-47d7-993e-bba187d909bd symbol=JTO_USDT tf=4H side=LOW level=0.4684 trigger=0.4678 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=060fb187-2586-4ceb-9a95-933dd2db2b65 symbol=BR_USDT tf=D side=HIGH level=0.40856 trigger=0.40923 forming_open=2026-10-16T00:00:00.000Z
+[Collector] EVENT_CREATED id=59f373f9-fa46-4dc9-a55a-c55dff20a477 symbol=XLM_USDT tf=4H side=LOW level=0.18024 trigger=0.18017 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=4d2ed989-5fce-4ef0-ad77-4ceb7418c6b6 symbol=ATH_USDT tf=4H side=LOW level=0.005721 trigger=0.005712 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=8d7ebcd0-f6e0-4899-a023-8e8f14faf7de symbol=LINK_USDT tf=4H side=LOW level=12.313 trigger=12.31 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=de587d21-c6e3-4786-85a8-a79b4a38d0d7 symbol=DASH_USDT tf=4H side=LOW level=48.73 trigger=48.71 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=7b8f4305-0cfc-440a-b2da-a2845c4ae6bc symbol=AXS_USDT tf=4H side=LOW level=1.0496 trigger=1.0484 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=938a99f3-4397-45d9-b369-72efb89c3bb8 symbol=SKY_USDT tf=4H side=LOW level=0.07052 trigger=0.07049 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=de0a45c0-8aaf-4002-81c7-796db59ef778 symbol=LTC_USDT tf=4H side=LOW level=59.71 trigger=59.69 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=4b00019c-d873-4490-b202-5af41ca27eae symbol=KAS_USDT tf=4H side=LOW level=0.03662 trigger=0.03661 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=b8d2a18d-b151-446b-84a8-d89055ad37f5 symbol=PENGU_USDT tf=4H side=LOW level=0.007534 trigger=0.007533 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=bc19011d-f720-4ef9-b8a2-de34e9493f98 symbol=XPL_USDT tf=4H side=LOW level=0.08217 trigger=0.08214 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=b8503e9f-7c0c-4829-8cbe-61e95f32e515 symbol=BCH_USDT tf=4H side=LOW level=275.64 trigger=275.51 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=69e72475-dffa-4b54-a7a9-5743f2099c8b symbol=ORDI_USDT tf=4H side=LOW level=3.888 trigger=3.885 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=778eab10-15e4-40b0-b22f-cb2b58590ccb symbol=USELESS_USDT tf=4H side=LOW level=0.16324 trigger=0.1632 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=b7de12b8-b9a4-4b69-8c03-4915874f31d4 symbol=POL_USDT tf=4H side=LOW level=0.09418 trigger=0.09417 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=66105a29-8b9e-422d-8439-d8807bf39351 symbol=NEAR_USDT tf=4H side=LOW level=5.043 trigger=5.042 forming_open=2026-10-16T16:00:00.000Z
+[Collector] EVENT_CREATED id=e709594b-ce2c-4102-9908-30303dc9a17f symbol=CHZ_USDT tf=4H side=LOW level=0.01409 trigger=0.01405 forming_open=2026-10-16T16:00:00.000Z

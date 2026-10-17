@@ -231,13 +231,10 @@ Liquidity qualification/status is a separate layer from event identity.
 
 # 6. Cluster Model
 
-Clusters are a relationship layer over individual events/levels.
-
-Individual events are never deleted, merged, or overwritten because they
-belong to a cluster.
-
-The Cluster Engine creates a separate relationship between nearby
-levels/events.
+Clusters are 2 or more previous-completed-candle HTF High/Low levels from the
+same instrument, with price within the user-defined radar threshold, subject
+to level-to-level tolerance. They only tell the user that HTF levels are ahead; they
+communicate nothing else and are not tied to live cross events.
 
 Cluster formation uses connected proximity/chain logic:
 
@@ -245,19 +242,28 @@ Cluster formation uses connected proximity/chain logic:
     tolerance of at least one cluster member
 -   connected or overlapping groups consolidate into one cluster
 
-Clusters therefore represent proximity, not replacement of the
-underlying events.
+Only areas within the user-adjustable radar distance threshold are shown;
+all other areas are hidden. Distance is measured from current price to the
+nearest level in the area, or is zero when price is inside the area range.
+
+Clusters are computed live in memory with no database writes. If no usable
+price is available, there is no cluster. When a new HTF level forms at
+candle close, it replaces the old level and the cluster is recomputed. A
+cluster is retained across new candle closes while price stays within the
+threshold. Price-quality states (`FRESH`, `STALE`, `RECOVERING`,
+`DISCONNECTED`, `INVALID`) do not gate clusters; cluster evaluation reads
+only price proximity to 2 or more levels.
+
+Emit `CLUSTER_REMOVED` with the cluster id when a cluster disappears.
+`/scanner/state` returns the current live clusters. Radar settings (distance
+threshold, mode, and preset) persist across restarts, preferably in the
+existing `scanner_settings` table.
 
 ## 6.1 UI behavior
 
-Clusters:
-
--   appear as expandable rows
--   show an event/member count
--   show member instruments where appropriate
--   show member timeframes
--   show cluster status
--   allow navigation to individual events
+The existing “Clusters” metric in `CompactSummary.tsx` shows the live cluster
+count. Place the radar settings dropdown in `GlobalSettingsDrawer`; do not add
+a cluster tab.
 
 ------------------------------------------------------------------------
 

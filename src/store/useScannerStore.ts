@@ -7,13 +7,20 @@ import {
   ActiveFilterChipItem,
 } from '../types/scanner';
 import {
-  INITIAL_MOCK_EVENTS,
-  generateSimulatedEvent,
-} from '../services/mockScannerData';
-import {
   DEFAULT_FILTERS,
   saveTimeframe,
 } from '../services/scannerFilterService';
+import {
+  normalizeServerEvents,
+  reduceLiveEvents,
+  ScannerEventMessage,
+} from './liveEventState';
+import {
+  LiveCluster,
+  LiveClusterMessage,
+  normalizeLiveClusters,
+  reduceLiveClusters,
+} from './liveClusterState';
 
 export function computeActiveChips(filters: ScannerFilterState): ActiveFilterChipItem[] {
   const activeChips: ActiveFilterChipItem[] = [];
@@ -135,6 +142,8 @@ export function computeActiveChips(filters: ScannerFilterState): ActiveFilterChi
 interface ScannerStoreState {
   // Core scanner state
   events: HTFEvent[];
+  clusters: LiveCluster[];
+  clusterCount: number;
   filters: ScannerFilterState;
   activeChips: ActiveFilterChipItem[];
   sortColumn: SortColumn | null;
@@ -144,6 +153,11 @@ interface ScannerStoreState {
 
   // Actions
   setEvents: (events: HTFEvent[]) => void;
+  setLiveEvents: (events: unknown) => void;
+  applyLiveEventMessage: (message: ScannerEventMessage) => void;
+  setLiveClusters: (clusters: unknown) => void;
+  applyLiveClusterMessage: (message: LiveClusterMessage) => void;
+  startClusterFeed: () => void;
   updateFilter: (updated: Partial<ScannerFilterState>) => void;
   resetFilters: () => void;
   removeSingleFilter: (key: keyof ScannerFilterState, defaultValue: any) => void;
@@ -155,8 +169,12 @@ interface ScannerStoreState {
   runSimulatedTick: () => void;
 }
 
+let liveFeedStarted = false;
+
 export const useScannerStore = create<ScannerStoreState>((set, get) => ({
-  events: INITIAL_MOCK_EVENTS,
+  events: [],
+  clusters: [],
+  clusterCount: 0,
   filters: DEFAULT_FILTERS,
   activeChips: computeActiveChips(DEFAULT_FILTERS),
   sortColumn: null,
@@ -165,6 +183,65 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
   isDrawerOpen: false,
 
   setEvents: (events) => set({ events }),
+
+  setLiveEvents: (events) => set({ events: normalizeServerEvents(events) }),
+
+  applyLiveEventMessage: (message) => {
+    set({ events: reduceLiveEvents(get().events, message) });
+  },
+
+  setLiveClusters: (clusters) => {
+    const nextClusters = normalizeLiveClusters(clusters);
+    set({ clusters: nextClusters, clusterCount: nextClusters.length });
+  },
+
+  applyLiveClusterMessage: (message) => {
+    const nextClusters = reduceLiveClusters(get().clusters, message);
+    set({ clusters: nextClusters, clusterCount: nextClusters.length });
+  },
+
+  startClusterFeed: () => {
+    if (liveFeedStarted || typeof window === 'undefined') return;
+    liveFeedStarted = true;
+
+    const connectWebSocket = () => {
+      const socketUrl = new URL('/api/v1/ws', window.location.href);
+      socketUrl.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const socket = new WebSocket(socketUrl);
+      socket.onmessage = (event) => {
+        try {
+          const message = JSON.parse(String(event.data)) as {
+            type: string;
+            payload: Record<string, unknown>;
+          };
+          if (message.type === 'EVENT_CREATED' || message.type === 'EVENT_UPDATED' || message.type === 'EVENT_REMOVED') {
+            get().applyLiveEventMessage(message as unknown as ScannerEventMessage);
+          } else if (
+            message.type === 'CLUSTER_CREATED' ||
+            message.type === 'CLUSTER_UPDATED' ||
+            message.type === 'CLUSTER_REMOVED'
+          ) {
+            get().applyLiveClusterMessage(message as LiveClusterMessage);
+          }
+        } catch {
+          // Ignore malformed websocket messages.
+        }
+      };
+      socket.onclose = () => {
+        window.setTimeout(connectWebSocket, 1000);
+      };
+    };
+
+    void fetch('/api/v1/scanner/state')
+      .then(async (response) => {
+        if (!response.ok) return;
+        const state = (await response.json()) as { events?: unknown; clusters?: unknown };
+        get().setLiveEvents(state.events);
+        get().setLiveClusters(state.clusters);
+      })
+      .catch(() => undefined)
+      .finally(connectWebSocket);
+  },
 
   updateFilter: (updated) => {
     if (updated.timeframe !== undefined) {
@@ -258,115 +335,9 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
     }));
   },
 
-  runSimulatedTick: () => {
-    const { filters } = get();
-    if (filters.dataQuality !== 'FRESH') return;
-
-    const actionRoll = Math.random();
-
-    if (actionRoll > 0.72) {
-      const candidate = generateSimulatedEvent();
-
-      set((state) => {
-        const prev = state.events;
-        const existingIndex = prev.findIndex(
-          (e) =>
-            e.symbol === candidate.symbol &&
-            e.timeframe === candidate.timeframe &&
-            (e.referenceType === candidate.referenceType ||
-              e.referenceLevel === candidate.referenceLevel)
-        );
-
-        if (existingIndex !== -1) {
-          const existing = prev[existingIndex];
-          const updatedPrice = candidate.currentPrice;
-          const updatedDelta =
-            ((updatedPrice - existing.referenceLevel) / existing.referenceLevel) * 100;
-
-          let updatedType = existing.eventType;
-          if (existing.status === 'pending') {
-            if (existing.referenceType === 'HIGH') {
-              updatedType =
-                updatedPrice >= existing.referenceLevel ? 'HIGH BREAK' : 'HIGH SWEEP';
-            } else {
-              updatedType =
-                updatedPrice <= existing.referenceLevel ? 'LOW BREAK' : 'LOW SWEEP';
-            }
-          }
-
-          const updatedEvent: HTFEvent = {
-            ...existing,
-            currentPrice: updatedPrice,
-            deltaPct: Math.round(updatedDelta * 100) / 100,
-            eventType: updatedType,
-            recentPrices: [...existing.recentPrices.slice(1), updatedPrice],
-            timestamp: new Date().toISOString(),
-            relativeTime: '1s',
-            isNewArrival: true,
-          };
-
-          const nextEvents = [...prev];
-          nextEvents[existingIndex] = updatedEvent;
-          return { events: nextEvents };
-        } else {
-          return { events: [candidate, ...prev.slice(0, 24)] };
-        }
-      });
-    } else if (actionRoll > 0.35) {
-      set((state) => {
-        const prev = state.events;
-        const pendingIdx = prev.findIndex((e) => e.status === 'pending');
-        if (pendingIdx === -1) return state;
-
-        const evt = prev[pendingIdx];
-        let resolvedType = evt.eventType;
-        if (evt.referenceType === 'HIGH') {
-          resolvedType =
-            evt.currentPrice >= evt.referenceLevel ? 'HIGH BREAK' : 'HIGH SWEEP';
-        } else {
-          resolvedType =
-            evt.currentPrice <= evt.referenceLevel ? 'LOW BREAK' : 'LOW SWEEP';
-        }
-
-        const confirmedEvent: HTFEvent = {
-          ...evt,
-          status: 'confirmed',
-          eventType: resolvedType,
-        };
-
-        const next = [...prev];
-        next[pendingIdx] = confirmedEvent;
-        return { events: next };
-      });
-    } else {
-      set((state) => ({
-        events: state.events.map((e) => {
-          if (e.status === 'stale') return e;
-          const jitterPct = (Math.random() - 0.48) * 0.0015;
-          const newPrice =
-            Math.round(e.currentPrice * (1 + jitterPct) * 10000) / 10000;
-          const newDelta =
-            ((newPrice - e.referenceLevel) / e.referenceLevel) * 100;
-
-          let currentType = e.eventType;
-          if (e.status === 'pending') {
-            if (e.referenceType === 'HIGH') {
-              currentType =
-                newPrice >= e.referenceLevel ? 'HIGH BREAK' : 'HIGH SWEEP';
-            } else {
-              currentType =
-                newPrice <= e.referenceLevel ? 'LOW BREAK' : 'LOW SWEEP';
-            }
-          }
-
-          return {
-            ...e,
-            currentPrice: newPrice,
-            deltaPct: Math.round(newDelta * 100) / 100,
-            eventType: currentType,
-          };
-        }),
-      }));
-    }
-  },
+  runSimulatedTick: () => undefined,
 }));
+
+if (typeof window !== 'undefined') {
+  useScannerStore.getState().startClusterFeed();
+}

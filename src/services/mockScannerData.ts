@@ -594,7 +594,7 @@ export function generateSimulatedEvent(): HTFEvent {
 
   return {
     ...(template as HTFEvent),
-    id: `evt-sim-${template.symbol.toLowerCase()}-${template.timeframe.toLowerCase()}-${template.referenceType?.toLowerCase() || 'lvl'}`,
+    id: `evt-sim-${(template.symbol ?? 'unknown').toLowerCase()}-${template.timeframe.toLowerCase()}-${template.referenceType?.toLowerCase() || 'lvl'}`,
     timestamp: new Date().toISOString(),
     relativeTime: '2s',
     status: 'pending', // A new crossing always starts as pending (LIVE / AWAITING CLOSE)
@@ -636,7 +636,7 @@ export function getMockCandlesForEvent(event: HTFEvent): MockCandlePoint[] {
   const candles: MockCandlePoint[] = [];
 
   // Deterministic pseudo-random helper seeded by symbol + timeframe
-  const seedStr = `${event.symbol}-${event.timeframe}`;
+  const seedStr = `${event.symbol ?? ''}-${event.timeframe}`;
   let seed = 0;
   for (let i = 0; i < seedStr.length; i++) {
     seed = (seed * 31 + seedStr.charCodeAt(i)) % 100000;
@@ -646,7 +646,8 @@ export function getMockCandlesForEvent(event: HTFEvent): MockCandlePoint[] {
     return (seed % 1000) / 1000;
   };
 
-  const recentLen = event.recentPrices.length;
+  const recentPrices = event.recentPrices ?? [];
+  const recentLen = recentPrices.length;
   const historyBarsCount = totalBars - recentLen;
 
   // Starting price slightly inside the range before approaching the reference level
@@ -697,7 +698,7 @@ export function getMockCandlesForEvent(event: HTFEvent): MockCandlePoint[] {
       const targetClose =
         recentIdx === recentLen - 1
           ? event.currentPrice
-          : event.recentPrices[recentIdx];
+          : recentPrices[recentIdx];
       const open = prevClose;
       const close = targetClose;
 
@@ -716,8 +717,10 @@ export function getMockCandlesForEvent(event: HTFEvent): MockCandlePoint[] {
 
       // Crossing / latest candle includes breachPrice in its wick/body
       if (recentIdx === recentLen - 1) {
-        high = Math.max(high, event.breachPrice, close, open);
-        low = Math.min(low, event.breachPrice, close, open);
+        if (event.breachPrice !== undefined) {
+          high = Math.max(high, event.breachPrice, close, open);
+          low = Math.min(low, event.breachPrice, close, open);
+        }
       }
 
       candles.push({

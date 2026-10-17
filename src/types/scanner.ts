@@ -31,37 +31,44 @@ export interface PricePoint {
 
 export interface HTFEvent {
   id: string;
-  symbol: string;
-  displayName: string;
+  instrumentId?: string;
+  symbol?: string;
+  displayName?: string;
   market: MarketCategory;
-  quoteCurrency: string;
+  quoteCurrency?: string;
   timeframe: Timeframe;
-  eventType: EventType;
+  eventType?: EventType;
   status: EventStatus; // 'pending' displays as 'LIVE / AWAITING CLOSE'
   referenceLevel: number;
   referenceType?: 'HIGH' | 'LOW';
   currentPrice: number;
-  breachPrice: number;
-  deltaPct: number;
-  volume24hUsd: number; // 24h Turnover in USD
+  breachPrice?: number;
+  deltaPct?: number;
+  distanceAbs?: number;
+  recrossCount?: number;
+  lastUpdatedAt?: string;
+  provider?: string;
+  timeframeHealth?: string;
+  dataQuality?: DataQualityState;
+  volume24hUsd?: number; // 24h Turnover in USD
   turnover24hUsd?: number; // monetary trading value
   openInterestUsd?: number; // monetary open interest equivalent
-  volumeSpikeRatio: number;
-  openInterestDeltaPct: number;
+  volumeSpikeRatio?: number;
+  openInterestDeltaPct?: number;
   fundingRatePct?: number;
-  clusterConfluence: string[];
-  confluenceScore: number; // 1 to 5
+  clusterConfluence?: string[];
+  confluenceScore?: number; // 1 to 5
   timestamp: string;
   relativeTime: string;
   isPinned?: boolean;
   isNewArrival?: boolean;
-  structureNotes: string;
-  orderBookImbalance: {
+  structureNotes?: string;
+  orderBookImbalance?: {
     bidDepthPct: number;
     askDepthPct: number;
   };
-  multiTimeframeStatus: Partial<Record<Timeframe, 'Bullish' | 'Bearish' | 'Ranging' | 'Breakout'>>;
-  recentPrices: number[];
+  multiTimeframeStatus?: Partial<Record<Timeframe, 'Bullish' | 'Bearish' | 'Ranging' | 'Breakout'>>;
+  recentPrices?: number[];
 }
 
 // PRD Section 7 Presets: $500K+, $1M+, $5M+, $10M+, $50M+, $100M+, Custom

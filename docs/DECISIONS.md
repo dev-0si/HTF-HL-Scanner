@@ -10,16 +10,16 @@ MEXC DEPTH_WS and REST book recovery starting values (OUR CHOICE, not PRD): 5s s
 
 ## 5.8.1 Cluster scope decisions (revised 2026-10-11, replaces the earlier event-based version)
 
-Definition: a cluster is a reference-area view for the user. It is 2 or more HTF previous-candle levels that sit within tolerance of each other and close to current price. A single level is never a cluster. Clusters are not tied to live cross events. This supersedes the event-based wording in PRD section 6 (the PRD needs a matching update).
+Definition: a cluster only tells the user that 2 or more HTF levels are ahead within the configured thresholds. It communicates nothing else. A single level is never a cluster. Clusters are not tied to live cross events.
 
 1. Members: only the previous closed candle's High and Low per timeframe, at most 14 levels per instrument (7 timeframes x HIGH and LOW). A member is identified by instrument, timeframe and side, never by price.
 2. Instruments: clusters form within the same instrument only, never across instruments.
-3. Sides and timeframes: all timeframes (4H, D, W, M, 3M, 6M, 1Y). HIGH and LOW may mix, including on the same timeframe, if within tolerance. Mixed timeframes are shown on the dashboard.
+3. Sides and timeframes: all timeframes (4H, D, W, M, 3M, 6M, 1Y). HIGH and LOW may mix, including on the same timeframe, if within tolerance.
 4. Same price: two levels at exactly the same price (for example D Low and 4H Low) count as 2 members and form a cluster, because a distance of 0 is within any tolerance.
 5. Minimum size: 2 members. Fewer than 2 means no cluster.
 6. Two thresholds, set separately for crypto and forex:
    - Level-to-level tolerance: how close levels must be to each other.
-   - Distance from current price: how close the area must be to current price.
+   - Radar distance: how close the area must be to current price. Only areas within this user-adjustable radar settings threshold are shown; all others are hidden.
 7. Measurement modes, one active mode per market, applied to both thresholds:
    - Crypto: % of price or fixed price.
    - Forex: % of price or pips. Pip size defaults to 0.0001, JPY pairs 0.01, Gold 0.10. Pip size is a per-instrument config value.
@@ -28,18 +28,19 @@ Definition: a cluster is a reference-area view for the user. It is 2 or more HTF
    - Forex %, level tolerance: 0.03 / 0.05 / 0.10. Distance from price: 0.25 / 0.5 / 1.
    - Forex pips, level tolerance: 3 / 5 / 10. Distance from price: 25 / 50 / 100.
    - Crypto fixed price: custom value only, no presets (one value cannot fit both BTC and low-priced coins). A per-instrument value would be needed.
-9. Status, only two values:
-   - ACTIVE: 2 or more levels within level tolerance, area within the distance threshold of current price, price data fresh.
-   - STALE: the instrument's price data is stale (existing 15 s price threshold, test value).
-   - There is no RESOLVED status. A cluster disappears when it stops meeting the rules (price moved away, a new candle closed and levels changed, or levels drifted apart).
-10. Recompute triggers: throttled price ticks (reusing the existing broadcast throttle) and each HTF candle close.
-11. Grouping logic: connected chain logic from PRD section 6 (a level joins if within tolerance of at least one member; connected groups merge into one cluster). Not re-confirmed by the user for the new definition.
-12. Distance from current price: measured to the nearest level in the area (0 if price is inside the area's range).
-13. Storage: clusters are computed live in memory with no database writes. event_clusters and cluster_members stay unused. A migration is likely not needed.
+9. Status: ACTIVE only. No price means no cluster; a usable price is any available price, regardless of quality state. Price-quality states (FRESH, STALE, RECOVERING, DISCONNECTED, INVALID) do not gate clusters; cluster evaluation reads only price proximity to 2 or more levels.
+10. A cluster is 2 or more previous-completed-candle HTF High/Low levels with price within the user-defined radar threshold. A cluster is retained across new candle closes while price stays within the threshold. When a new HTF level forms at candle close, it replaces the old level and the cluster is recomputed.
+11. Recompute triggers: throttled price ticks (reusing the existing broadcast throttle) and each HTF candle close.
+12. Grouping logic: connected chain logic (a level joins if within tolerance of at least one member; connected groups merge into one cluster).
+13. Distance from current price: measured to the nearest level in the area (0 if price is inside the area's range).
+14. Storage: clusters are computed live in memory with no database writes. event_clusters and cluster_members stay unused. A migration is likely not needed for cluster data.
+15. API: emit CLUSTER_REMOVED with the cluster id when a cluster disappears; /scanner/state returns the current live clusters. Reuse of CLUSTER_CREATED / CLUSTER_UPDATED remains open.
+16. Settings: persist the radar distance threshold, measurement mode, and preset across restarts, preferably by extending scanner_settings.
+17. UI: put the settings dropdown in GlobalSettingsDrawer; add no cluster tab; wire the existing Clusters metric in CompactSummary.tsx to the live cluster count.
 
 Open / UNVERIFIED:
 - Whether previous-candle levels per timeframe are available in memory (to be checked read-only in 5.8.2).
-- PRD section 6 still describes event-based clusters and needs a matching update.
+- Other price-quality values besides FRESH remain open pending discovery.
 - All preset values and Gold pip size are test values.
 
 ## 5.9.1 Reconciliation decisions (2026-10-11)

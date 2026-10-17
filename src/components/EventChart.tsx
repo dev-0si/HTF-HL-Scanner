@@ -24,8 +24,7 @@ export const EventChart: React.FC<EventChartProps> = ({ event }) => {
   const seriesApiRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
 
   const tfFullName = TIMEFRAME_LABELS[event.timeframe] || event.timeframe;
-  const refSide =
-    event.referenceType || (event.eventType.startsWith('HIGH') ? 'HIGH' : 'LOW');
+  const refSide = event.referenceType ?? 'UNVERIFIED';
 
   const formatPrice = (price: number): string => {
     if (price >= 1000) {
@@ -124,7 +123,7 @@ export const EventChart: React.FC<EventChartProps> = ({ event }) => {
     });
 
     // MOCK DATA (Phase 2): Replace with FastAPI historical/live K-line data in Phase 6
-    const mockCandles = getMockCandlesForEvent(event);
+    const mockCandles = event.recentPrices ? getMockCandlesForEvent(event) : [];
     const formattedCandles = mockCandles.map((c) => ({
       time: c.time as UTCTimestamp,
       open: c.open,
@@ -200,7 +199,7 @@ export const EventChart: React.FC<EventChartProps> = ({ event }) => {
   useEffect(() => {
     const series = seriesApiRef.current;
     if (!series) return;
-    const mockCandles = getMockCandlesForEvent(event);
+    const mockCandles = event.recentPrices ? getMockCandlesForEvent(event) : [];
     if (mockCandles.length === 0) return;
     const last = mockCandles[mockCandles.length - 1];
     series.update({

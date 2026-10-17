@@ -68,10 +68,10 @@ export function filterAndSortEvents(
     // 1. Text Search Filter
     if (filters.searchQuery.trim()) {
       const q = filters.searchQuery.toLowerCase().trim();
-      const matchSymbol = evt.symbol.toLowerCase().includes(q);
-      const matchDisplay = evt.displayName.toLowerCase().includes(q);
-      const matchNotes = evt.structureNotes.toLowerCase().includes(q);
-      const matchQuote = evt.quoteCurrency.toLowerCase().includes(q);
+      const matchSymbol = (evt.symbol ?? '').toLowerCase().includes(q);
+      const matchDisplay = (evt.displayName ?? '').toLowerCase().includes(q);
+      const matchNotes = (evt.structureNotes ?? '').toLowerCase().includes(q);
+      const matchQuote = (evt.quoteCurrency ?? '').toLowerCase().includes(q);
       if (!matchSymbol && !matchDisplay && !matchNotes && !matchQuote) {
         return false;
       }
@@ -111,9 +111,7 @@ export function filterAndSortEvents(
 
     // 6. Client-Side Liquidity Qualification (PRD Section 7.3 - 7.6)
     const eventTurnover = evt.turnover24hUsd ?? evt.volume24hUsd ?? 0;
-    const eventOi =
-      evt.openInterestUsd ??
-      Math.round((evt.volume24hUsd ?? 0) * 0.45);
+    const eventOi = evt.openInterestUsd;
 
     // System Safety Pass
     const safetyPass =
@@ -133,7 +131,7 @@ export function filterAndSortEvents(
       filters.oiPreset === 'Custom'
         ? filters.oiCustom
         : (PRESET_THRESHOLD_VALUES[filters.oiPreset] ?? filters.oiThreshold);
-    const oiPass = !filters.oiEnabled || eventOi >= userOiTarget;
+    const oiPass = !filters.oiEnabled || (eventOi !== undefined && eventOi >= userOiTarget);
 
     // PRD Section 7.6 Qualification Logic:
     // Default: QUALIFIED = Safety Pass AND (Turnover Pass OR OI Pass)
@@ -168,6 +166,8 @@ export function filterAndSortEvents(
         return oiB - oiA;
       }
       case 'distance': {
+        if (a.deltaPct === undefined) return b.deltaPct === undefined ? 0 : 1;
+        if (b.deltaPct === undefined) return -1;
         return Math.abs(b.deltaPct) - Math.abs(a.deltaPct);
       }
       case 'recency': {
@@ -178,8 +178,8 @@ export function filterAndSortEvents(
         // Scanner relevance: Pending live events first, then confluence, then recent arrival
         if (a.status === 'pending' && b.status !== 'pending') return -1;
         if (a.status !== 'pending' && b.status === 'pending') return 1;
-        if (b.confluenceScore !== a.confluenceScore) {
-          return b.confluenceScore - a.confluenceScore;
+        if ((b.confluenceScore ?? 0) !== (a.confluenceScore ?? 0)) {
+          return (b.confluenceScore ?? 0) - (a.confluenceScore ?? 0);
         }
         return new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime();
       }
@@ -198,12 +198,12 @@ export function computeSummaryMetrics(events: HTFEvent[]): ScannerSummaryMetrics
   // Active clusters from confluence nodes
   const clusterSet = new Set<string>();
   events.forEach((e) => {
-    e.clusterConfluence.forEach((c) => clusterSet.add(c));
+    e.clusterConfluence?.forEach((c) => clusterSet.add(c));
   });
 
   // Distinct markets monitored
   const marketSet = new Set<string>();
-  events.forEach((e) => marketSet.add(e.symbol));
+  events.forEach((e) => { if (e.symbol) marketSet.add(e.symbol); });
 
   return {
     activeEventsCount: events.length,
