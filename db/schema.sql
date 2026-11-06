@@ -15,7 +15,6 @@ CREATE TABLE IF NOT EXISTS instruments (
         CHECK (market_type IN ('FOREX', 'CRYPTO')),
     display_symbol VARCHAR(32) NOT NULL,   -- UI presentation symbol (e.g., 'BTCUSDT', 'EURUSD')
     mexc_symbol VARCHAR(64),               -- Exchange symbol on primary provider (e.g., 'BTC_USDT')
-    binance_symbol VARCHAR(64),            -- Validated fallback symbol if equivalent exists (e.g., 'BTCUSDT')
     tiingo_symbol TEXT,                    -- Forex symbol on Tiingo if applicable
     twelvedata_symbol TEXT,                -- Forex symbol on Twelve Data if applicable
     base_asset VARCHAR(32) NOT NULL,
@@ -27,7 +26,6 @@ CREATE TABLE IF NOT EXISTS instruments (
     status VARCHAR(32) NOT NULL
         CHECK (status IN ('ACTIVE', 'INACTIVE', 'SUSPENDED', 'DELISTED')),
     is_public_api_available BOOLEAN NOT NULL DEFAULT TRUE,
-    is_binance_fallback_eligible BOOLEAN NOT NULL DEFAULT FALSE,
     normalization_metadata JSONB,
     discovered_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -52,7 +50,7 @@ CREATE TABLE IF NOT EXISTS candles (
     is_completed BOOLEAN NOT NULL DEFAULT FALSE,
     is_reference_candle BOOLEAN NOT NULL DEFAULT FALSE, -- Most recently completed HTF candle (PRD 3.2)
     source VARCHAR(32) NOT NULL
-        CHECK (source IN ('MEXC', 'BINANCE', 'BINANCE_FALLBACK', 'TIINGO', 'TWELVEDATA')),
+        CHECK (source IN ('MEXC', 'TIINGO', 'TWELVEDATA')),
     is_reconciled_correction BOOLEAN NOT NULL DEFAULT FALSE, -- Controlled correction flag (PRD 13.3)
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -104,11 +102,17 @@ CREATE TABLE IF NOT EXISTS active_events (
     is_liquidity_qualified BOOLEAN NOT NULL DEFAULT TRUE,
     scanner_relevance_score NUMERIC(12, 4) NOT NULL DEFAULT 0,
     source VARCHAR(32) NOT NULL
-        CHECK (source IN ('MEXC', 'BINANCE_FALLBACK', 'TIINGO', 'TWELVEDATA')),
+        CHECK (source IN ('MEXC', 'TIINGO', 'TWELVEDATA')),
     timeframe_health VARCHAR(16) NOT NULL
         CHECK (timeframe_health IN ('HEALTHY', 'DEGRADED', 'STALE', 'RECOVERING', 'UNAVAILABLE')),
     data_quality VARCHAR(16) NOT NULL
         CHECK (data_quality IN ('FRESH', 'STALE', 'RECOVERING', 'DISCONNECTED', 'INVALID')),
+    initial_oi_usd NUMERIC(28, 4), initial_oi_noted_at TIMESTAMPTZ,
+    initial_turnover_usd NUMERIC(28, 4), initial_turnover_noted_at TIMESTAMPTZ,
+    initial_liquidity_usd NUMERIC(28, 4), initial_liquidity_noted_at TIMESTAMPTZ,
+    initial_liquidity_is_placeholder BOOLEAN NOT NULL DEFAULT FALSE,
+    baseline_source VARCHAR(16) CHECK (baseline_source IS NULL OR baseline_source IN ('LIVE_TICK', 'CATCHUP')),
+    current_oi_usd NUMERIC(28, 4), current_turnover_usd NUMERIC(28, 4), current_liquidity_usd NUMERIC(28, 4)
 
     -- Duplicate prevention (PRD Section 5.4 & 16.2):
     -- Repeated recrosses of the same reference level during the same HTF candle
@@ -160,9 +164,15 @@ CREATE TABLE IF NOT EXISTS event_history (
     ask_depth_10_usd_at_event NUMERIC(28, 4),
     qualified_at_detection BOOLEAN NOT NULL DEFAULT TRUE,
     source VARCHAR(32) NOT NULL
-        CHECK (source IN ('MEXC', 'BINANCE_FALLBACK', 'TIINGO', 'TWELVEDATA')),
+        CHECK (source IN ('MEXC', 'TIINGO', 'TWELVEDATA')),
     data_quality_at_event VARCHAR(16) NOT NULL
-        CHECK (data_quality_at_event IN ('FRESH', 'STALE', 'RECOVERING', 'DISCONNECTED', 'INVALID'))
+        CHECK (data_quality_at_event IN ('FRESH', 'STALE', 'RECOVERING', 'DISCONNECTED', 'INVALID')),
+    initial_oi_usd NUMERIC(28, 4), initial_oi_noted_at TIMESTAMPTZ,
+    initial_turnover_usd NUMERIC(28, 4), initial_turnover_noted_at TIMESTAMPTZ,
+    initial_liquidity_usd NUMERIC(28, 4), initial_liquidity_noted_at TIMESTAMPTZ,
+    initial_liquidity_is_placeholder BOOLEAN NOT NULL DEFAULT FALSE,
+    baseline_source VARCHAR(16) CHECK (baseline_source IS NULL OR baseline_source IN ('LIVE_TICK', 'CATCHUP')),
+    current_oi_usd NUMERIC(28, 4), current_turnover_usd NUMERIC(28, 4), current_liquidity_usd NUMERIC(28, 4)
 );
 
 -- ============================================================================
@@ -226,7 +236,7 @@ CREATE TABLE IF NOT EXISTS liquidity_snapshots (
     passes_default_turnover BOOLEAN NOT NULL,     -- Default $1M+ 24h Turnover (PRD 7.4)
     passes_default_oi BOOLEAN NOT NULL,           -- Default $1M+ OI (PRD 7.5)
     source VARCHAR(32) NOT NULL
-        CHECK (source IN ('MEXC', 'BINANCE_FALLBACK', 'TIINGO', 'TWELVEDATA'))
+        CHECK (source IN ('MEXC', 'TIINGO', 'TWELVEDATA'))
 );
 
 -- ============================================================================
@@ -235,7 +245,7 @@ CREATE TABLE IF NOT EXISTS liquidity_snapshots (
 CREATE TABLE IF NOT EXISTS provider_health (
     health_id BIGSERIAL PRIMARY KEY,
     provider VARCHAR(32) NOT NULL
-        CHECK (provider IN ('MEXC', 'BINANCE', 'TIINGO', 'TWELVEDATA')),
+        CHECK (provider IN ('MEXC', 'TIINGO', 'TWELVEDATA')),
     component VARCHAR(32) NOT NULL
         CHECK (component IN (
             'OVERALL',
@@ -254,8 +264,6 @@ CREATE TABLE IF NOT EXISTS provider_health (
         CHECK (timeframe IS NULL OR timeframe IN ('1Y', '6M', '3M', 'M', 'W', 'D', '4H')),
     health_state VARCHAR(16) NOT NULL
         CHECK (health_state IN ('HEALTHY', 'DEGRADED', 'STALE', 'RECOVERING', 'UNAVAILABLE')),
-    is_primary_active BOOLEAN NOT NULL DEFAULT TRUE,
-    is_fallback_active BOOLEAN NOT NULL DEFAULT FALSE,
     provider_session_id VARCHAR(128),             -- Session identity for duplicate/late rejection (PRD 16.4)
     last_usable_event_at TIMESTAMPTZ,
     reconnect_count INTEGER NOT NULL DEFAULT 0,
@@ -276,7 +284,7 @@ CREATE TABLE IF NOT EXISTS data_quality_history (
     previous_quality_state VARCHAR(16)
         CHECK (previous_quality_state IS NULL OR previous_quality_state IN ('FRESH', 'STALE', 'RECOVERING', 'DISCONNECTED', 'INVALID')),
     source VARCHAR(32) NOT NULL
-        CHECK (source IN ('MEXC', 'BINANCE_FALLBACK', 'TIINGO', 'TWELVEDATA')),
+        CHECK (source IN ('MEXC', 'TIINGO', 'TWELVEDATA')),
     reason TEXT,
     reconciliation_status VARCHAR(32)
         CHECK (reconciliation_status IS NULL OR reconciliation_status IN ('PENDING', 'IN_PROGRESS', 'VERIFIED', 'FAILED')),
@@ -367,11 +375,11 @@ CREATE TABLE IF NOT EXISTS candle_gaps (
     detected_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     last_attempt_at TIMESTAMPTZ,
     last_attempt_exchange VARCHAR(16)
-        CHECK (last_attempt_exchange IS NULL OR last_attempt_exchange IN ('MEXC', 'BINANCE')),
+        CHECK (last_attempt_exchange IS NULL OR last_attempt_exchange IN ('MEXC')),
     repair_attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (repair_attempt_count >= 0),
     repaired_at TIMESTAMPTZ,
     repair_source VARCHAR(32)
-        CHECK (repair_source IS NULL OR repair_source IN ('MEXC', 'BINANCE')),
+        CHECK (repair_source IS NULL OR repair_source IN ('MEXC')),
     notes TEXT,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT uq_candle_gaps_inst_tf_start UNIQUE (instrument_id, timeframe, gap_start_open_time),
@@ -385,11 +393,12 @@ CREATE INDEX IF NOT EXISTS idx_candle_gaps_instrument_timeframe
     ON candle_gaps (instrument_id, timeframe);
 
 -- ============================================================================
--- 11. scanner_settings (PRD Section 14, Decision 5.9.1/5.9.2b Persisted Primary)
+-- 11. scanner_settings
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS scanner_settings (
     setting_id INT PRIMARY KEY DEFAULT 1 CHECK (setting_id = 1),
-    primary_exchange VARCHAR(16) NOT NULL DEFAULT 'MEXC'
-        CHECK (primary_exchange IN ('MEXC', 'BINANCE')),
+    liquidity_threshold NUMERIC CHECK (liquidity_threshold IS NULL OR liquidity_threshold > 0),
+    oi_threshold NUMERIC CHECK (oi_threshold IS NULL OR oi_threshold > 0),
+    turnover_threshold NUMERIC CHECK (turnover_threshold IS NULL OR turnover_threshold > 0),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

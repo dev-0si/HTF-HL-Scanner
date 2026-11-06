@@ -4,11 +4,13 @@ import {
   ScannerFilterState,
   SortColumn,
   SortDirection,
-  ActiveFilterChipItem,
+  PRESET_THRESHOLD_VALUES,
 } from '../types/scanner';
 import {
   DEFAULT_FILTERS,
   saveTimeframe,
+  loadThresholdSettings as fetchThresholdSettings,
+  saveThresholdSettings,
 } from '../services/scannerFilterService';
 import {
   normalizeServerEvents,
@@ -22,130 +24,14 @@ import {
   reduceLiveClusters,
 } from './liveClusterState';
 
-export function computeActiveChips(filters: ScannerFilterState): ActiveFilterChipItem[] {
-  const activeChips: ActiveFilterChipItem[] = [];
-
-  if (filters.searchQuery.trim()) {
-    activeChips.push({
-      id: 'search',
-      label: `"${filters.searchQuery}"`,
-      key: 'searchQuery',
-      def: '',
-    });
-  }
-
-  if (filters.market !== 'ALL') {
-    activeChips.push({
-      id: 'market',
-      label: `Market: ${filters.market}`,
-      key: 'market',
-      def: 'ALL',
-    });
-  }
-
-  if (filters.eventType !== 'ALL') {
-    activeChips.push({
-      id: 'eventType',
-      label: `Event: ${filters.eventType}`,
-      key: 'eventType',
-      def: 'ALL',
-    });
-  }
-
-  if (filters.timeframe !== 'ALL') {
-    activeChips.push({
-      id: 'timeframe',
-      label: `TF: ${filters.timeframe}`,
-      key: 'timeframe',
-      def: 'ALL',
-    });
-  }
-
-  if (!filters.systemSafetyEnabled) {
-    activeChips.push({
-      id: 'safety',
-      label: 'Safety: Disabled ⚠️',
-      key: 'systemSafetyEnabled',
-      def: true,
-    });
-  }
-
-  if (!filters.turnoverEnabled) {
-    activeChips.push({
-      id: 'turnover',
-      label: 'Turnover: Disabled',
-      key: 'turnoverEnabled',
-      def: true,
-    });
-  } else if (filters.turnoverPreset !== '$1M+') {
-    activeChips.push({
-      id: 'turnover',
-      label: `Turnover > ${
-        filters.turnoverPreset === 'Custom'
-          ? `$${filters.turnoverCustom.toLocaleString()}`
-          : filters.turnoverPreset
-      }`,
-      key: 'turnoverPreset',
-      def: '$1M+',
-    });
-  }
-
-  if (!filters.oiEnabled) {
-    activeChips.push({
-      id: 'oi',
-      label: 'OI: Disabled',
-      key: 'oiEnabled',
-      def: true,
-    });
-  } else if (filters.oiPreset !== '$1M+') {
-    activeChips.push({
-      id: 'oi',
-      label: `OI > ${
-        filters.oiPreset === 'Custom'
-          ? `$${filters.oiCustom.toLocaleString()}`
-          : filters.oiPreset
-      }`,
-      key: 'oiPreset',
-      def: '$1M+',
-    });
-  }
-
-  if (filters.qualificationMode === 'AND') {
-    activeChips.push({
-      id: 'qualification',
-      label: 'Mode: Strict (AND)',
-      key: 'qualificationMode',
-      def: 'OR',
-    });
-  }
-
-  if (filters.ranking !== 'relevance') {
-    const rankLabel =
-      filters.ranking === 'turnover'
-        ? 'Highest Turnover'
-        : filters.ranking === 'oi'
-        ? 'Highest OI'
-        : filters.ranking === 'distance'
-        ? 'Largest Distance'
-        : 'Most Recent';
-    activeChips.push({
-      id: 'ranking',
-      label: `Sort: ${rankLabel}`,
-      key: 'ranking',
-      def: 'relevance',
-    });
-  }
-
-  return activeChips;
-}
-
 interface ScannerStoreState {
   // Core scanner state
   events: HTFEvent[];
+  isInitialDataLoaded: boolean;
   clusters: LiveCluster[];
   clusterCount: number;
   filters: ScannerFilterState;
-  activeChips: ActiveFilterChipItem[];
+  thresholdSettingsLoaded: boolean;
   sortColumn: SortColumn | null;
   sortDirection: SortDirection;
   selectedEventId: string | null;
@@ -159,6 +45,7 @@ interface ScannerStoreState {
   applyLiveClusterMessage: (message: LiveClusterMessage) => void;
   startClusterFeed: () => void;
   updateFilter: (updated: Partial<ScannerFilterState>) => void;
+  loadThresholdSettings: () => Promise<void>;
   resetFilters: () => void;
   removeSingleFilter: (key: keyof ScannerFilterState, defaultValue: any) => void;
   cycleSort: (col: SortColumn) => void;
@@ -171,12 +58,19 @@ interface ScannerStoreState {
 
 let liveFeedStarted = false;
 
+function getThresholdValue(enabled: boolean, preset: string, custom: number, defaultThreshold: number): number | null {
+  if (!enabled) return null;
+  const value = preset === 'Custom' ? custom : (PRESET_THRESHOLD_VALUES[preset] ?? defaultThreshold);
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
 export const useScannerStore = create<ScannerStoreState>((set, get) => ({
   events: [],
+  isInitialDataLoaded: false,
   clusters: [],
   clusterCount: 0,
   filters: DEFAULT_FILTERS,
-  activeChips: computeActiveChips(DEFAULT_FILTERS),
+  thresholdSettingsLoaded: false,
   sortColumn: null,
   sortDirection: 'default',
   selectedEventId: null,
@@ -204,34 +98,6 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
     if (liveFeedStarted || typeof window === 'undefined') return;
     liveFeedStarted = true;
 
-    const connectWebSocket = () => {
-      const socketUrl = new URL('/api/v1/ws', window.location.href);
-      socketUrl.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const socket = new WebSocket(socketUrl);
-      socket.onmessage = (event) => {
-        try {
-          const message = JSON.parse(String(event.data)) as {
-            type: string;
-            payload: Record<string, unknown>;
-          };
-          if (message.type === 'EVENT_CREATED' || message.type === 'EVENT_UPDATED' || message.type === 'EVENT_REMOVED') {
-            get().applyLiveEventMessage(message as unknown as ScannerEventMessage);
-          } else if (
-            message.type === 'CLUSTER_CREATED' ||
-            message.type === 'CLUSTER_UPDATED' ||
-            message.type === 'CLUSTER_REMOVED'
-          ) {
-            get().applyLiveClusterMessage(message as LiveClusterMessage);
-          }
-        } catch {
-          // Ignore malformed websocket messages.
-        }
-      };
-      socket.onclose = () => {
-        window.setTimeout(connectWebSocket, 1000);
-      };
-    };
-
     void fetch('/api/v1/scanner/state')
       .then(async (response) => {
         if (!response.ok) return;
@@ -240,7 +106,38 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
         get().setLiveClusters(state.clusters);
       })
       .catch(() => undefined)
-      .finally(connectWebSocket);
+      .finally(() => {
+        set({ isInitialDataLoaded: true });
+      });
+  },
+
+  loadThresholdSettings: async () => {
+    if (get().thresholdSettingsLoaded) return;
+    try {
+      const settings = await fetchThresholdSettings();
+      const current = get().filters;
+      set({
+        filters: {
+          ...current,
+          liquidityEnabled: settings.liquidityThreshold !== null,
+          liquidityThreshold: settings.liquidityThreshold ?? 0,
+          liquidityPreset: 'Custom',
+          liquidityCustom: settings.liquidityThreshold ?? 0,
+          oiEnabled: settings.oiThreshold !== null,
+          oiThreshold: settings.oiThreshold ?? 0,
+          oiPreset: 'Custom',
+          oiCustom: settings.oiThreshold ?? 0,
+          turnoverEnabled: settings.turnoverThreshold !== null,
+          turnoverThreshold: settings.turnoverThreshold ?? 0,
+          turnoverPreset: 'Custom',
+          turnoverCustom: settings.turnoverThreshold ?? 0,
+        },
+        thresholdSettingsLoaded: true,
+      });
+    } catch (error) {
+      console.error('[Settings] Threshold load failed:', error);
+      set({ thresholdSettingsLoaded: true });
+    }
   },
 
   updateFilter: (updated) => {
@@ -250,8 +147,19 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
     const nextFilters = { ...get().filters, ...updated };
     set({
       filters: nextFilters,
-      activeChips: computeActiveChips(nextFilters),
     });
+    const thresholdKeys = [
+      'liquidityEnabled', 'liquidityPreset', 'liquidityCustom', 'liquidityThreshold',
+      'oiEnabled', 'oiPreset', 'oiCustom', 'oiThreshold',
+      'turnoverEnabled', 'turnoverPreset', 'turnoverCustom', 'turnoverThreshold',
+    ];
+    if (get().thresholdSettingsLoaded && thresholdKeys.some((key) => key in updated)) {
+      saveThresholdSettings({
+        liquidityThreshold: getThresholdValue(nextFilters.liquidityEnabled, nextFilters.liquidityPreset, nextFilters.liquidityCustom, nextFilters.liquidityThreshold),
+        oiThreshold: getThresholdValue(nextFilters.oiEnabled, nextFilters.oiPreset, nextFilters.oiCustom, nextFilters.oiThreshold),
+        turnoverThreshold: getThresholdValue(nextFilters.turnoverEnabled, nextFilters.turnoverPreset, nextFilters.turnoverCustom, nextFilters.turnoverThreshold),
+      });
+    }
   },
 
   resetFilters: () => {
@@ -264,8 +172,10 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
     };
     set({
       filters: nextFilters,
-      activeChips: computeActiveChips(nextFilters),
     });
+    if (get().thresholdSettingsLoaded) {
+      saveThresholdSettings({ liquidityThreshold: null, oiThreshold: null, turnoverThreshold: null });
+    }
   },
 
   removeSingleFilter: (key, defaultValue) => {
@@ -275,7 +185,6 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
     const nextFilters = { ...get().filters, [key]: defaultValue };
     set({
       filters: nextFilters,
-      activeChips: computeActiveChips(nextFilters),
     });
   },
 
@@ -341,3 +250,4 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
 if (typeof window !== 'undefined') {
   useScannerStore.getState().startClusterFeed();
 }
+

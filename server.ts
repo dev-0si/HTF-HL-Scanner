@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'crypto';
 import express from 'express';
 import http from 'http';
@@ -6,27 +7,35 @@ import path from 'path';
 import { Pool, PoolClient } from 'pg';
 import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
-import { createReturnCheckBackground } from './returnCheckBackground';
-import { BinanceActivationController, clearInactiveBinanceTickers, isBinanceActivationEnabled, shouldWriteBinanceLiveData } from './binanceActivation';
-import { BinanceKlineStreamRunner, filterEligibleBinanceKlineInstruments } from './binanceKlines';
-import { BinanceProviderHealthWriter, SqlBinanceHealthPersistence } from './binanceHealth';
 import {
-  isGapRepairCandidateEligible,
-  resolveDerivedCandleSource,
-  resolveDerivedFormingCandleSource,
-  selectBackfillSource,
-  selectGapRepairSource,
-} from './gapRepairPolicy';
-import {
-  BinanceDepthStreamRunner,
-  BinancePriceStreamRunner,
-  binanceWsManager,
-  filterEligibleBinancePriceInstruments,
-} from './binanceWs';
-
+  classifyEventOutcomePure,
+  computeEventDistancePure,
+  evaluateTickCrossPure,
+} from './src/events/eventLogic.ts';
+import type {
+  FinalEventOutcome,
+  PureCrossDetectorState,
+  ReferenceSide,
+} from './src/events/eventLogic.ts';
 const PORT = 3000;
 const WS_PATH = '/api/v1/ws';
 const COLLECTOR_LOCK_ID = 104729;
+let scannerRunCounter = 0;
+type ScannerMexcInterval = 'Min1' | 'Min60' | 'Hour4' | 'Day1' | 'Week1' | 'Month1';
+type ScannerMexcRequestMetrics = { totalRequests: number; byInterval: Record<ScannerMexcInterval, number> };
+const scannerMexcRequestMetricsContext = new AsyncLocalStorage<ScannerMexcRequestMetrics>();
+
+async function fetchScannerMexcRest(interval: ScannerMexcInterval, url: string, options: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, options);
+  } finally {
+    const metrics = scannerMexcRequestMetricsContext.getStore();
+    if (metrics) {
+      metrics.totalRequests += 1;
+      metrics.byInterval[interval] += 1;
+    }
+  }
+}
 
 export const ALLOWED_WS_EVENT_TYPES = [
   'EVENT_CREATED',
@@ -55,120 +64,10 @@ const pool = new Pool({
   connectionTimeoutMillis: 10_000,
   query_timeout: 20_000,
 });
-const BINANCE_RUNNERS_ENABLED = isBinanceActivationEnabled(process.env.BINANCE_RUNNERS_ENABLED);
-const binanceHealthWriter = new BinanceProviderHealthWriter(new SqlBinanceHealthPersistence(pool));
-const binanceKlineRunner = new BinanceKlineStreamRunner({
-  onCloseConfirmed: async (close) => {
-    if (!shouldWriteBinanceLiveData(BINANCE_RUNNERS_ENABLED, binanceActivationController.activeSource, close.source)) return;
-    await upsertConfirmedClosedCandleInTransaction(
-      close.instrumentId,
-      close.timeframe,
-      close.openTimeMs,
-      close.closeTimeMs,
-      close.restBar,
-      close.source,
-    );
-  },
-});
-const binancePriceRunner = new BinancePriceStreamRunner({
-  onTicker: (ticker) => {
-    if (!shouldWriteBinanceLiveData(BINANCE_RUNNERS_ENABLED, binanceActivationController.activeSource, ticker.source)) return;
-    const meta = Array.from(activeInstrumentsByMexcSymbol.values()).find((item) => item.instrumentId === ticker.instrumentId);
-    if (!meta) return;
-    inMemoryTickers.set(ticker.instrumentId, {
-      instrumentId: ticker.instrumentId,
-      mexcSymbol: meta.mexcSymbol,
-      lastPrice: ticker.lastPrice,
-      volume24: ticker.volume24,
-      amount24: ticker.amount24,
-      holdVol: null,
-      source: ticker.source,
-      updatedAt: new Date(ticker.updatedAtMs),
-    });
-  },
-});
-const binanceDepthRunner = new BinanceDepthStreamRunner();
-const binanceActivationController = new BinanceActivationController(
-  BINANCE_RUNNERS_ENABLED,
-  [
-    {
-      setSourceLabelResolver: (resolver) => binanceKlineRunner.setSourceLabelResolver(resolver),
-      start: () => {
-        binanceKlineRunner.startInstruments(
-          binanceWsManager,
-          filterEligibleBinanceKlineInstruments(Array.from(activeInstrumentsByMexcSymbol.values()).map((meta) => ({
-            instrumentId: meta.instrumentId,
-            binanceSymbol: meta.binanceSymbol,
-            isBinanceFallbackEligible: meta.isBinanceFallbackEligible,
-          }))),
-        );
-      },
-      stop: () => binanceKlineRunner.stop(),
-    },
-    {
-      setSourceLabelResolver: (resolver) => binancePriceRunner.setSourceLabelResolver(resolver),
-      start: () => {
-        binancePriceRunner.startInstruments(
-          binanceWsManager,
-          filterEligibleBinancePriceInstruments(Array.from(activeInstrumentsByMexcSymbol.values()).map((meta) => ({
-            instrumentId: meta.instrumentId,
-            binanceSymbol: meta.binanceSymbol,
-            isBinanceFallbackEligible: meta.isBinanceFallbackEligible,
-          }))),
-        );
-      },
-      stop: () => binancePriceRunner.stop(),
-    },
-    {
-      setSourceLabelResolver: (resolver) => binanceDepthRunner.setSourceLabelResolver(resolver),
-      start: () => {
-        binanceDepthRunner.startInstruments(
-          binanceWsManager,
-          Array.from(activeInstrumentsByMexcSymbol.values())
-            .filter((meta) => meta.binanceSymbol && meta.isBinanceFallbackEligible)
-            .map((meta) => ({ instrumentId: meta.instrumentId, binanceSymbol: meta.binanceSymbol as string })),
-        );
-      },
-      stop: () => binanceDepthRunner.stop(),
-    },
-    { setSourceLabelResolver: () => undefined, start: () => undefined, stop: () => binanceWsManager.stop() },
-  ],
-  binanceHealthWriter,
-);
-binanceKlineRunner.setActivePredicate(() => binanceActivationController.activeSource !== null);
-binancePriceRunner.setActivePredicate(() => binanceActivationController.activeSource !== null);
-binanceDepthRunner.setActivePredicate(() => binanceActivationController.activeSource !== null);
+let scannerThresholdSettingsReady = false;
 pool.on('error', (err) => {
   console.warn('[DB] Unexpected error on idle client:', err.message);
 });
-
-// TEST-ONLY (remove in 5.11): Q-5.9.3-C6 simulated connect timeout for the kline-backfill enqueue DB call
-let testDbConnectTimeoutRejectUntilMs: number | null = null;
-const originalPoolQuery = pool.query.bind(pool);
-pool.query = ((...args: Parameters<typeof originalPoolQuery>) => {
-  if (testDbConnectTimeoutRejectUntilMs !== null) {
-    const remainingMs = testDbConnectTimeoutRejectUntilMs - Date.now();
-    if (remainingMs > 0) {
-      const sql =
-        typeof args[0] === 'string'
-          ? args[0]
-          : ((args[0] as { text?: string } | undefined)?.text ?? '');
-      if (
-        sql.includes('instrument_id = ANY($1::varchar(64)[])') &&
-        sql.includes('GROUP BY instrument_id, timeframe')
-      ) {
-        const err = new Error(
-          `timeout exceeded when trying to connect (simulated ${Math.ceil(remainingMs / 1000)}s remaining)`
-        ) as Error & { code?: string };
-        err.code = 'ETIMEDOUT';
-        return Promise.reject(err);
-      }
-    } else {
-      testDbConnectTimeoutRejectUntilMs = null;
-    }
-  }
-  return originalPoolQuery(...args);
-}) as typeof pool.query;
 
 function deriveDirectDatabaseUrl(rawUrl: string | undefined): string | undefined {
   if (!rawUrl || rawUrl.trim().length === 0) {
@@ -264,8 +163,6 @@ const MEXC_CONTRACT_TICKER_URL = 'https://contract.mexc.com/api/v1/contract/tick
 const MEXC_CONTRACT_DEPTH_BASE_URL = 'https://contract.mexc.com/api/v1/contract/depth';
 const MEXC_CONTRACT_KLINE_BASE_URL = 'https://contract.mexc.com/api/v1/contract/kline';
 const MEXC_FUTURES_WS_URL = 'wss://contract.mexc.com/edge';
-const BINANCE_EXCHANGE_INFO_URL = 'https://fapi.binance.com/fapi/v1/exchangeInfo';
-const BINANCE_KLINES_URL = 'https://fapi.binance.com/fapi/v1/klines';
 const CONTRACT_DISCOVERY_INTERVAL_MS = 15 * 60 * 1000;
 const LIQUIDITY_SNAPSHOT_INTERVAL_MS = 5 * 60 * 1000;
 const LIQUIDITY_SNAPSHOT_RETENTION_HOURS = 24;
@@ -285,7 +182,6 @@ const ALL_CANDLE_TIMEFRAMES = ['4H', 'D', 'W', 'M', '3M', '6M', '1Y'] as const;
 const KLINE_BACKFILL_MAX_CANDLES_4H_D_W = 500;
 const KLINE_NO_HISTORY_RECHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const MEXC_KLINE_MAX_POINTS_PER_REQUEST = 2000;
-const BINANCE_KLINE_MAX_LIMIT_PER_REQUEST = 1500;
 const KLINE_BACKFILL_MAX_PAGES_PER_TF = 30;
 const KLINE_BACKFILL_CONCURRENCY = 2;
 const KLINE_BACKFILL_MIN_INTERVAL_MS = 125; // Max 8 req/sec (16 req/2s < MEXC 20 req/2s limit for /api/v1/contract/kline/{symbol})
@@ -380,11 +276,6 @@ function appendCollectorLog(
   }
 }
 
-// PRD Section 36 Canonical Default Configuration thresholds:
-const DEFAULT_SAFETY_TURNOVER_THRESHOLD_USD = 500_000;
-const DEFAULT_USER_TURNOVER_THRESHOLD_USD = 1_000_000;
-const DEFAULT_USER_OI_THRESHOLD_USD = 1_000_000;
-
 // Other quote assets (e.g., 'USDC', 'USD') can be added here later.
 const ALLOWED_QUOTE_ASSETS = ['USDT'];
 
@@ -392,8 +283,6 @@ interface ActiveInstrumentMeta {
   instrumentId: string;
   displaySymbol: string;
   mexcSymbol: string;
-  binanceSymbol: string | null;
-  isBinanceFallbackEligible: boolean;
   contractSize: number | null;
 }
 
@@ -404,7 +293,7 @@ interface InMemoryTickerState {
   volume24: number;
   amount24: number;
   holdVol: number | null;
-  source: 'MEXC' | 'BINANCE' | 'BINANCE_FALLBACK';
+  source: 'MEXC';
   updatedAt: Date;
 }
 
@@ -445,6 +334,7 @@ const inMemoryTickers = new Map<string, InMemoryTickerState>();
 // Keyed by mexc_symbol (e.g., 'BTC_USDT') for currently depth-subscribed symbols (max 100)
 const subscribedDepthSymbols = new Set<string>();
 const inMemoryOrderBooks = new Map<string, InMemoryOrderBookState>();
+const scannerDepthCache = new Map<string, { expiresAtMs:number; bids:Array<[number,number]>; asks:Array<[number,number]> }>();
 const depthRecoveryQueue: Array<{ mexcSymbol: string; reason: string }> = [];
 const depthRecoveryQueuedSymbols = new Set<string>();
 let activeDepthRecoveryWorkers = 0;
@@ -455,8 +345,6 @@ let totalRestBookRecoveries = 0;
 interface BackfillCandidate {
   instrumentId: string;
   mexcSymbol: string;
-  binanceSymbol: string | null;
-  isBinanceFallbackEligible: boolean;
 }
 
 interface NormalizedKlineBar {
@@ -469,37 +357,14 @@ interface NormalizedKlineBar {
   volumeContracts: number | null;
   turnoverUsd: number | null;
   isCompleted: boolean;
-  source: 'MEXC' | 'BINANCE' | 'BINANCE_FALLBACK';
+  source: 'MEXC';
 }
 
-interface MonthBoundaryCandleSample {
-  openTimeUnixSec?: number;
-  openTimeMs: number;
-  openTimeIso: string;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-}
-
-interface MonthBoundaryComparisonResult {
-  testedAt: string;
-  mexcSymbol: string;
-  binanceSymbol: string;
-  mexcOpensAtUtcMidnightOn1st: boolean;
-  mexcFirst3MonthlyCandles: MonthBoundaryCandleSample[];
-  binanceFirst3MonthlyCandles: MonthBoundaryCandleSample[];
-  binanceMatching2020JuneToAugustCandles: MonthBoundaryCandleSample[];
-  openTimesMatchForOverlappingMonths: boolean;
-}
-
+const fullyBackfilledInstrumentTimeframes = new Set<string>();
 interface NoHistoryYetState {
   lastCheckedAtMs: number;
   boundaryCheckedMs: number;
 }
-
-const fullyBackfilledInstrumentTimeframes = new Set<string>(); // `${instrumentId}|${timeframe}`
-// Keyed by `${instrumentId}|${timeframe}` for symbols where W or M has no history yet on the exchange
 const noHistoryYetByInstrumentTimeframe = new Map<string, NoHistoryYetState>();
 const klineBackfillQueue: BackfillCandidate[] = [];
 const klineBackfillQueuedInstruments = new Set<string>();
@@ -509,7 +374,6 @@ let nextAllowedKlineRestFetchMs = 0;
 let klineBackfillCompletedInstrumentsCount = 0;
 let klineBackfillTotalQueuedCount = 0;
 let klineBackfillLastRunAt: string | null = null;
-let cachedMonthBoundaryComparison: MonthBoundaryComparisonResult | null = null;
 
 async function acquireKlineRestRateLimitSlot(): Promise<void> {
   const now = Date.now();
@@ -546,6 +410,8 @@ interface MexcContractDetail {
   priceUnit?: number | string;
   volUnit?: number | string;
   maxLeverage?: number;
+  typeLabel?: unknown;
+  tagIdList?: unknown;
 }
 
 interface MexcTickerItem {
@@ -555,15 +421,6 @@ interface MexcTickerItem {
   amount24?: number | string;
   holdVol?: number | string;
   timestamp?: number;
-}
-
-interface BinanceSymbolInfo {
-  symbol?: string;
-  baseAsset?: string;
-  quoteAsset?: string;
-  marginAsset?: string;
-  contractType?: string;
-  status?: string;
 }
 
 const INITIAL_MEXC_COMPONENTS: ReadonlyArray<{
@@ -597,8 +454,6 @@ interface CachedProviderHealthRow {
   component: string;
   timeframe: string | null;
   health_state: string;
-  is_primary_active: boolean;
-  is_fallback_active: boolean;
   provider_session_id: string | null;
   last_usable_event_at: string | null;
   reconnect_count: number;
@@ -611,867 +466,86 @@ const lastMexcHealthDbWriteMsByComponent = new Map<string, number>();
 const mexcHealthWriteInFlightByComponent = new Set<string>();
 const MEXC_HEALTH_HEARTBEAT_DB_INTERVAL_MS = 10_000;
 
-// ============================================================================
-// Step 5.9.2b: Failover State Machine, Persisted Primary, and Binance Stub
-// ============================================================================
-export type FailoverState =
-  | 'PRIMARY_OK'
-  | 'FALLBACK_PENDING'
-  | 'FALLBACK_ACTIVE'
-  | 'RETURN_PENDING';
-
-export const FAILOVER_PENDING_TIMEOUT_MS = 30 * 1000; // 30s
-export const FAILOVER_RETURN_CONFIRMATION_MS = 60 * 1000; // 60s
-// Rule R-5.9.X: return-check reconcile runs in the background under a time budget so it never delays the 1 s state loop.
-// Base test value 120 s; the effective budget is max(120 s, in-scope REST calls x 1.5 s), counted before the run starts.
-export const RETURN_CHECK_TIME_BUDGET_MS = 120 * 1000; // 120s base test value
-// Rule R-5.9.X: per in-scope REST call allowance used to scale the budget above the base.
-export const RETURN_CHECK_MS_PER_REST_CALL = 1_500; // 1.5s per in-scope REST call
-// Rule R-5.9.X: after a failed reconcile, retry on the 1 s loop after this cooldown so recovery is possible
-// without any state forcing (a skip is never a failure and never blocks RETURN_PENDING).
-export const RETURN_CHECK_RETRY_INTERVAL_MS = 10 * 1000; // 10s test value
-
-// Required K-line stream set for primary (MEXC):
-// DIRECT_KLINE_COMPONENTS: 'KLINE_4H', 'KLINE_D', 'KLINE_W', 'KLINE_M'
-export const REQUIRED_PRIMARY_KLINE_STREAMS: readonly string[] = [
-  'KLINE_4H',
-  'KLINE_D',
-  'KLINE_W',
-  'KLINE_M',
-] as const;
-
-let currentPrimaryExchange: 'MEXC' | 'BINANCE' = 'MEXC';
-let failoverState: FailoverState = 'PRIMARY_OK';
-let fallbackPendingEnteredAtMs: number | null = null;
-let returnPendingEnteredAtMs: number | null = null;
-let fallbackActiveEnteredAtMs: number | null = null;
-const fallbackBlockedLoggedReasons = new Set<string>();
-const returnBlockedLoggedReasons = new Set<string>();
-let simulatedPrimaryOutage = false;
-// TEST-ONLY (remove in 5.11): one-shot backdate for fallbackActiveEnteredAtMs, settable only via /api/v1/_test/simulate-outage
-let testBackdateAnchorMs: number | null = null;
-// TEST-ONLY (remove in 5.11): force return-check continuity failure for testing
-let forcedReturnCheckFail = false;
-let failoverEvalInterval: NodeJS.Timeout | null = null;
-// TEST-ONLY (remove in 5.11): captured MEXC kline REST error for skip logic
 let lastMexcKlineError: string | null = null;
 function getLastMexcKlineError(): string | null {
   return lastMexcKlineError;
 }
 
-function resolveActiveBinanceSource(): 'BINANCE' | 'BINANCE_FALLBACK' | null {
-  if (!BINANCE_RUNNERS_ENABLED) return null;
-  const failoverUsingOtherExchange = failoverState === 'FALLBACK_ACTIVE' || failoverState === 'RETURN_PENDING';
-  if (currentPrimaryExchange === 'BINANCE') {
-    return failoverUsingOtherExchange ? null : 'BINANCE';
-  }
-  return failoverUsingOtherExchange ? 'BINANCE_FALLBACK' : null;
+async function ensureScannerThresholdSettingsStorage(): Promise<void> {
+  await pool.query(`
+    ALTER TABLE scanner_settings
+      ADD COLUMN IF NOT EXISTS liquidity_threshold NUMERIC
+        CHECK (liquidity_threshold IS NULL OR liquidity_threshold > 0),
+      ADD COLUMN IF NOT EXISTS oi_threshold NUMERIC
+        CHECK (oi_threshold IS NULL OR oi_threshold > 0),
+      ADD COLUMN IF NOT EXISTS turnover_threshold NUMERIC
+        CHECK (turnover_threshold IS NULL OR turnover_threshold > 0)
+  `);
+  await pool.query(`
+    INSERT INTO scanner_settings (setting_id)
+    VALUES (1)
+    ON CONFLICT (setting_id) DO NOTHING
+  `);
 }
 
-async function syncBinanceLiveSource(action: string): Promise<void> {
-  if (!BINANCE_RUNNERS_ENABLED) {
-    if (selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) === 'MEXC') {
-      void drainKlineBackfillQueue();
-    }
-    return;
+function parseThresholdSetting(value: unknown): { valid: boolean; value: number | null } {
+  if (value === null || (typeof value === 'string' && value.trim() === '')) {
+    return { valid: true, value: null };
   }
-  const nextSource = resolveActiveBinanceSource();
-  try {
-    await binanceActivationController.transition(nextSource);
-    clearInactiveBinanceTickers(inMemoryTickers, nextSource);
-    console.log(`[BinanceLive] action=${action} source=${nextSource ?? 'INACTIVE'}`);
-    if (selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) === 'MEXC') {
-      void drainKlineBackfillQueue();
-    }
-  } catch (error) {
-    console.error('[BinanceLive] activation transition failed:', error);
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return { valid: false, value: null };
   }
+  return { valid: true, value };
 }
 
-// Step 5.9.2b Item 1: Persisted primary reader
-async function loadPersistedPrimaryExchange(): Promise<'MEXC' | 'BINANCE'> {
-  if (!process.env.DATABASE_URL) {
-    currentPrimaryExchange = 'MEXC';
-    return 'MEXC';
-  }
-  try {
-    const res = await pool.query<{ primary_exchange: string }>(
-      'SELECT primary_exchange FROM scanner_settings WHERE setting_id = 1 LIMIT 1;'
-    );
-    if (
-      res.rows.length > 0 &&
-      (res.rows[0].primary_exchange === 'MEXC' || res.rows[0].primary_exchange === 'BINANCE')
-    ) {
-      currentPrimaryExchange = res.rows[0].primary_exchange as 'MEXC' | 'BINANCE';
-    } else {
-      currentPrimaryExchange = 'MEXC';
-    }
-  } catch (err) {
-    console.log('[Settings] Failed to load persisted primary_exchange, defaulting to MEXC:', err);
-    currentPrimaryExchange = 'MEXC';
-  }
-  return currentPrimaryExchange;
+interface ScannerThresholdSettings {
+  liquidityThreshold: number | null;
+  oiThreshold: number | null;
+  turnoverThreshold: number | null;
+}
+
+async function readScannerThresholdSettings(): Promise<ScannerThresholdSettings> {
+  const result = await pool.query<{
+    liquidity_threshold: string | null;
+    oi_threshold: string | null;
+    turnover_threshold: string | null;
+  }>(`
+    SELECT liquidity_threshold::text, oi_threshold::text, turnover_threshold::text
+    FROM scanner_settings
+    WHERE setting_id = 1
+  `);
+  const row = result.rows[0];
+  if (!row) throw new Error('Threshold settings row is unavailable.');
+  return {
+    liquidityThreshold: row.liquidity_threshold === null ? null : Number(row.liquidity_threshold),
+    oiThreshold: row.oi_threshold === null ? null : Number(row.oi_threshold),
+    turnoverThreshold: row.turnover_threshold === null ? null : Number(row.turnover_threshold),
+  };
+}
+
+function qualifiesByScannerThresholds(
+  settings: ScannerThresholdSettings,
+  metrics: { liquidityAmountUsd: number | null; openInterestUsd: number | null; turnover24hUsd: number | null }
+): boolean {
+  return (
+    metrics.liquidityAmountUsd !== null && metrics.liquidityAmountUsd >= (settings.liquidityThreshold ?? 100_000) &&
+    metrics.openInterestUsd !== null && metrics.openInterestUsd >= (settings.oiThreshold ?? 100_000) &&
+    metrics.turnover24hUsd !== null && metrics.turnover24hUsd >= (settings.turnoverThreshold ?? 100_000)
+  );
+}
+
+function scannerThresholdQualificationSql(alias: string): string {
+  return `EXISTS (
+    SELECT 1 FROM scanner_settings ss
+    WHERE ss.setting_id = 1 AND (
+      COALESCE(${alias}.bid_depth_10_usd, 0) + COALESCE(${alias}.ask_depth_10_usd, 0) >= COALESCE(ss.liquidity_threshold, 100000)
+      AND ${alias}.open_interest_usd >= COALESCE(ss.oi_threshold, 100000)
+      AND COALESCE(${alias}.turnover_24h_usd, ${alias}.volume_24h_contracts) >= COALESCE(ss.turnover_threshold, 100000)
+    )
+  )`;
 }
 
 // Step 5.9.2b Item 2: Reset on restart
-async function resetFailoverStateMachineOnStartup(): Promise<void> {
-  failoverState = 'PRIMARY_OK';
-  fallbackPendingEnteredAtMs = null;
-  returnPendingEnteredAtMs = null;
-  fallbackActiveEnteredAtMs = null;
-  fallbackBlockedLoggedReasons.clear();
-  returnBlockedLoggedReasons.clear();
-
-  try {
-    await pool.query(
-      `UPDATE provider_health SET is_fallback_active = FALSE, recorded_at = NOW() WHERE provider = 'MEXC';`
-    );
-    for (const row of cachedMexcHealthByComponent.values()) {
-      row.is_fallback_active = false;
-    }
-  } catch (err) {
-    console.log('[Failover] Error clearing is_fallback_active on startup:', err);
-  }
-
-  const logMsg = `State machine initialized to PRIMARY_OK on startup (is_fallback_active cleared). Primary=${currentPrimaryExchange}.`;
-  console.log(`[Failover] ${logMsg}`);
-  appendCollectorLog('FAILOVER_STARTUP_RESET', logMsg);
-}
-
-// Step 5.9.2b Item 2: Pre-check for Binance fallback eligibility
-async function checkBinanceFallbackEligibility(): Promise<{ eligible: boolean; reason?: string }> {
-  try {
-    const res = await pool.query<{ count: string }>(
-      `SELECT COUNT(*)::text AS count FROM instruments WHERE is_binance_fallback_eligible = TRUE AND binance_symbol IS NOT NULL AND status = 'ACTIVE';`
-    );
-    const count = Number(res.rows[0]?.count ?? 0);
-    if (count === 0) {
-      return { eligible: false, reason: 'no eligible active instruments with Binance symbol' };
-    }
-    return { eligible: true };
-  } catch (err) {
-    return {
-      eligible: false,
-      reason: `db error checking eligibility: ${err instanceof Error ? err.message : String(err)}`,
-    };
-  }
-}
-
-export interface FailoverEvalInput {
-  currentState: FailoverState;
-  primaryExchange: 'MEXC' | 'BINANCE';
-  streamHealthMap: Record<string, 'HEALTHY' | 'DEGRADED' | 'STALE' | 'UNAVAILABLE'>;
-  nowMs: number;
-  pendingEnteredAtMs: number | null;
-  returnEnteredAtMs: number | null;
-  preCheckPass: boolean;
-  preCheckReason?: string;
-  restReconcilePass?: boolean;
-}
-
-export interface FailoverEvalOutput {
-  nextState: FailoverState;
-  nextPendingEnteredAtMs: number | null;
-  nextReturnEnteredAtMs: number | null;
-  isFallbackActive: boolean;
-  action:
-  | 'NONE'
-  | 'ENTER_PENDING'
-  | 'ABORT_PENDING'
-  | 'ENTER_ACTIVE'
-  | 'BLOCKED'
-  | 'ENTER_RETURN'
-  | 'ABORT_RETURN'
-  | 'CONFIRM_PRIMARY_OK';
-  log: string;
-}
-
-export function evaluateFailoverStateMachineStep(input: FailoverEvalInput): FailoverEvalOutput {
-  const {
-    currentState,
-    streamHealthMap,
-    nowMs,
-    pendingEnteredAtMs,
-    returnEnteredAtMs,
-    preCheckPass,
-    preCheckReason,
-    restReconcilePass = true,
-  } = input;
-
-  const requiredStreams = REQUIRED_PRIMARY_KLINE_STREAMS;
-  const allUnavailable = requiredStreams.every(
-    (s) => streamHealthMap[s] === 'UNAVAILABLE'
-  );
-  const allHealthy = requiredStreams.every(
-    (s) => streamHealthMap[s] === 'HEALTHY'
-  );
-  const anyNotHealthy = requiredStreams.some(
-    (s) => streamHealthMap[s] !== 'HEALTHY'
-  );
-
-  switch (currentState) {
-    case 'PRIMARY_OK': {
-      if (allUnavailable) {
-        return {
-          nextState: 'FALLBACK_PENDING',
-          nextPendingEnteredAtMs: nowMs,
-          nextReturnEnteredAtMs: null,
-          isFallbackActive: false,
-          action: 'ENTER_PENDING',
-          log: `Transitioned PRIMARY_OK -> FALLBACK_PENDING: all required streams UNAVAILABLE`,
-        };
-      }
-      return {
-        nextState: 'PRIMARY_OK',
-        nextPendingEnteredAtMs: null,
-        nextReturnEnteredAtMs: null,
-        isFallbackActive: false,
-        action: 'NONE',
-        log: 'Remained PRIMARY_OK',
-      };
-    }
-
-    case 'FALLBACK_PENDING': {
-      if (!allUnavailable) {
-        return {
-          nextState: 'PRIMARY_OK',
-          nextPendingEnteredAtMs: null,
-          nextReturnEnteredAtMs: null,
-          isFallbackActive: false,
-          action: 'ABORT_PENDING',
-          log: `Transitioned FALLBACK_PENDING -> PRIMARY_OK: required stream recovered before ${FAILOVER_PENDING_TIMEOUT_MS / 1000}s`,
-        };
-      }
-      const elapsed = pendingEnteredAtMs !== null ? nowMs - pendingEnteredAtMs : 0;
-      if (elapsed >= FAILOVER_PENDING_TIMEOUT_MS) {
-        if (preCheckPass) {
-          return {
-            nextState: 'FALLBACK_ACTIVE',
-            nextPendingEnteredAtMs: null,
-            nextReturnEnteredAtMs: null,
-            isFallbackActive: true,
-            action: 'ENTER_ACTIVE',
-            log: `Transitioned FALLBACK_PENDING -> FALLBACK_ACTIVE: ${elapsed / 1000}s elapsed and pre-checks passed`,
-          };
-        } else {
-          return {
-            nextState: 'FALLBACK_PENDING',
-            nextPendingEnteredAtMs: pendingEnteredAtMs,
-            nextReturnEnteredAtMs: null,
-            isFallbackActive: false,
-            action: 'BLOCKED',
-            log: `fallback blocked: ${preCheckReason || 'is_binance_fallback_eligible pre-check failed'}`,
-          };
-        }
-      }
-      return {
-        nextState: 'FALLBACK_PENDING',
-        nextPendingEnteredAtMs: pendingEnteredAtMs,
-        nextReturnEnteredAtMs: null,
-        isFallbackActive: false,
-        action: 'NONE',
-        log: `Remained FALLBACK_PENDING: ${elapsed / 1000}s / ${FAILOVER_PENDING_TIMEOUT_MS / 1000}s elapsed`,
-      };
-    }
-
-    case 'FALLBACK_ACTIVE': {
-      if (allHealthy) {
-        return {
-          nextState: 'RETURN_PENDING',
-          nextPendingEnteredAtMs: null,
-          nextReturnEnteredAtMs: nowMs,
-          isFallbackActive: true,
-          action: 'ENTER_RETURN',
-          log: `Transitioned FALLBACK_ACTIVE -> RETURN_PENDING: all required primary streams HEALTHY`,
-        };
-      }
-      return {
-        nextState: 'FALLBACK_ACTIVE',
-        nextPendingEnteredAtMs: null,
-        nextReturnEnteredAtMs: null,
-        isFallbackActive: true,
-        action: 'NONE',
-        log: 'Remained FALLBACK_ACTIVE',
-      };
-    }
-
-    case 'RETURN_PENDING': {
-      if (anyNotHealthy) {
-        return {
-          nextState: 'FALLBACK_ACTIVE',
-          nextPendingEnteredAtMs: null,
-          nextReturnEnteredAtMs: null,
-          isFallbackActive: true,
-          action: 'ABORT_RETURN',
-          log: `Transitioned RETURN_PENDING -> FALLBACK_ACTIVE: stream failed again within ${FAILOVER_RETURN_CONFIRMATION_MS / 1000}s`,
-        };
-      }
-      const elapsed = returnEnteredAtMs !== null ? nowMs - returnEnteredAtMs : 0;
-      if (elapsed >= FAILOVER_RETURN_CONFIRMATION_MS && restReconcilePass) {
-        return {
-          nextState: 'PRIMARY_OK',
-          nextPendingEnteredAtMs: null,
-          nextReturnEnteredAtMs: null,
-          isFallbackActive: false,
-          action: 'CONFIRM_PRIMARY_OK',
-          log: `Transitioned RETURN_PENDING -> PRIMARY_OK: ${elapsed / 1000}s confirmed, REST reconcile passed, continuity OK`,
-        };
-      }
-      return {
-        nextState: 'RETURN_PENDING',
-        nextPendingEnteredAtMs: null,
-        nextReturnEnteredAtMs: returnEnteredAtMs,
-        isFallbackActive: true,
-        action: 'NONE',
-        log: `Remained RETURN_PENDING: ${elapsed / 1000}s / ${FAILOVER_RETURN_CONFIRMATION_MS / 1000}s elapsed`,
-      };
-    }
-  }
-}
-
-interface ReturnPendingReconcileResult {
-  pass: boolean;
-  reason?: string;
-  checkedPairs: number;
-  // TEST-ONLY (remove in 5.11): counts for verification
-   returnCheckRestCallCount?: number;
-   checked?: number;
-   skippedContractMissing?: number;
-   skippedNoDataBoth?: number;
-   failed?: number;
-   durationMs?: number;
-   scopePairCount?: number;
-}
-
-async function evaluateReturnPendingRestReconcile(returnEnteredAtMs: number): Promise<ReturnPendingReconcileResult> {
-  const reconcileStartedAtMs = Date.now();
-  const fallbackSinceMs = fallbackActiveEnteredAtMs ?? returnEnteredAtMs;
-  let restCallCount = 0;
-  const trackedCandidates: BackfillCandidate[] = [];
-  for (const meta of activeInstrumentsByMexcSymbol.values()) {
-    trackedCandidates.push({
-      instrumentId: meta.instrumentId,
-      mexcSymbol: meta.mexcSymbol,
-      binanceSymbol: meta.binanceSymbol,
-      isBinanceFallbackEligible: meta.isBinanceFallbackEligible,
-    });
-  }
-
-  // TEST-ONLY (remove in 5.11): force continuity check failure
-  if (forcedReturnCheckFail) {
-    return { pass: false, reason: 'test_forced_continuity_failure', checkedPairs: trackedCandidates.length, returnCheckRestCallCount: 0 };
-  }
-
-  const checkedPairs = trackedCandidates.length;
-
-  let gapCreatedAfterFallback = false;
-  try {
-    const gapRes = await pool.query<{ count: string }>(
-      `SELECT COUNT(*)::text AS count FROM candle_gaps WHERE status = 'OPEN' AND detected_at > to_timestamp($1 / 1000.0);`,
-      [fallbackSinceMs]
-    );
-    gapCreatedAfterFallback = Number(gapRes.rows[0]?.count ?? 0) > 0;
-  } catch {
-    return { pass: false, reason: 'gap_created_after_fallback: db error', checkedPairs };
-  }
-
-  if (gapCreatedAfterFallback) {
-    return { pass: false, reason: 'gap_created_after_fallback', checkedPairs };
-  }
-
-  let checkedCount = 0;
-  let skippedContractMissingCount = 0;
-  let skippedNoDataBothCount = 0;
-  let failedCount = 0;
-  // TEST-ONLY (remove in 5.11): dedup skipped-pairs logging
-  const returnCheckSkippedReasons = new Set<string>();
-
-  // Rule R-5.9.X scope: only judge pairs and timeframes whose candle closed during the outage window
-  // (outage start fallbackSinceMs .. now). A timeframe is in scope only when the candle that was open at
-  // the outage start has since closed, i.e. its close boundary falls inside the outage window. Timeframes
-  // whose boundary was not crossed are out of scope for every pair, so no REST call is made for them at all.
-  const reconcileNowMs = Date.now();
-  const timeframesToCheck: BackfillTimeframe[] = [];
-  for (const tf of BACKFILL_TIMEFRAMES) {
-    const candleOpenAtOutageStartMs = getExpectedLatestClosedCandleCloseMs(fallbackSinceMs, tf);
-    const candleCloseAtOutageWindowMs = computeCandleCloseTimeMs(candleOpenAtOutageStartMs, tf);
-    if (reconcileNowMs > candleCloseAtOutageWindowMs) {
-      timeframesToCheck.push(tf);
-    }
-  }
-
-  for (const candidate of trackedCandidates) {
-    for (const tf of timeframesToCheck) {
-      if (!collectorActive) {
-        return { pass: false, reason: 'collector_inactive', checkedPairs };
-      }
-      lastMexcKlineError = null;
-      const bars = await fetchMexcKlinePage(candidate.mexcSymbol, tf);
-      restCallCount++;
-      const closedBars = bars ? bars.filter((b) => b.isCompleted) : [];
-      const mexcError = getLastMexcKlineError();
-
-      const lastStoredRes = await pool.query<{ open_time: Date }>(
-        `SELECT candle_open_time AS open_time FROM candles WHERE instrument_id = $1 AND timeframe = $2 AND is_completed = TRUE ORDER BY candle_open_time DESC LIMIT 1;`,
-        [candidate.instrumentId, tf]
-      );
-      const lastStoredOpenMs = lastStoredRes.rows[0]?.open_time ? lastStoredRes.rows[0].open_time.getTime() : null;
-      const dbLastCloseMs = lastStoredOpenMs !== null ? computeCandleCloseTimeMs(lastStoredOpenMs, tf) : null;
-      const restLastCloseMs = bars && bars.length > 0 ? bars[bars.length - 1].closeTimeMs : null;
-      const pairLastCloseMs = Math.max(dbLastCloseMs ?? 0, restLastCloseMs ?? 0);
-
-      // Rule R-5.9.X scope: this pair+timeframe had no candle close during the outage window -> not judged.
-      if (pairLastCloseMs <= fallbackSinceMs) {
-        continue;
-      }
-
-      // a) REST answers "Contract does not exist" -> SKIP the pair for all timeframes.
-      if (mexcError && mexcError.includes('Contract does not exist')) {
-        const reason = 'contract_missing';
-        const skipKey = `${candidate.mexcSymbol}:${tf}:${reason}`;
-        if (!returnCheckSkippedReasons.has(skipKey)) {
-          returnCheckSkippedReasons.add(skipKey);
-          const skipLog = `return check skipped: ${reason} ${candidate.mexcSymbol}:${tf}`;
-          console.log(`[ReturnCheck] ${skipLog}`);
-          appendCollectorLog('RETURN_CHECK_SKIPPED', skipLog);
-        }
-        skippedContractMissingCount++;
-        continue;
-      }
-
-      if (closedBars.length === 0) {
-        // b) No closed candle on REST and none in the database for this pair+timeframe -> SKIP.
-        if (lastStoredOpenMs === null) {
-          const reason = 'no_data_both';
-          const skipKey = `${candidate.mexcSymbol}:${tf}:${reason}`;
-          if (!returnCheckSkippedReasons.has(skipKey)) {
-            returnCheckSkippedReasons.add(skipKey);
-            const skipLog = `return check skipped: ${reason} ${candidate.mexcSymbol}:${tf}`;
-            console.log(`[ReturnCheck] ${skipLog}`);
-            appendCollectorLog('RETURN_CHECK_SKIPPED', skipLog);
-          }
-          skippedNoDataBothCount++;
-          continue;
-        }
-        // c) Database has closed candles, REST returns none, error is not "Contract does not exist" -> BLOCK.
-        return { pass: false, reason: `rest_no_closed_candles:${candidate.instrumentId}:${tf}`, checkedPairs };
-      }
-
-      const firstRestBar = closedBars[0];
-      if (lastStoredOpenMs !== null) {
-        const expectedNextOpenMs = computeNextCandleOpenTimeMs(lastStoredOpenMs, tf);
-        if (firstRestBar.openTimeMs > expectedNextOpenMs) {
-          return { pass: false, reason: `continuity_break:${candidate.instrumentId}:${tf}:expected_next=${new Date(expectedNextOpenMs).toISOString()},rest_first=${new Date(firstRestBar.openTimeMs).toISOString()}`, checkedPairs };
-        }
-      }
-      checkedCount++;
-    }
-  }
-
-  // TEST-ONLY: expose REST call count for return-check (remove in 5.11)
-   const returnCheckRestCallCount = restCallCount;
-   const durationMs = Date.now() - reconcileStartedAtMs;
-  const result: ReturnPendingReconcileResult = {
-    pass: true,
-    checkedPairs,
-    returnCheckRestCallCount,
-    checked: checkedCount,
-   skippedContractMissing: skippedContractMissingCount,
-   skippedNoDataBoth: skippedNoDataBothCount,
-    failed: failedCount,
-    durationMs,
-    scopePairCount: trackedCandidates.length * timeframesToCheck.length,
-  };
-  result.returnCheckRestCallCount = restCallCount;
-  console.log(`[ReturnCheck] Made ${returnCheckRestCallCount} REST calls in ${durationMs}ms (checked=${checkedCount}, skipped_contract_missing=${skippedContractMissingCount}, skipped_no_data_both=${skippedNoDataBothCount}, failed=${failedCount})`);
-  return result;
-}
-
-
-let failoverEvalInFlight = false;
-// Rule R-5.9.X: count the in-scope return-check REST calls before the run starts (pairs x timeframes whose
-// candle close boundary falls inside the outage window), so the budget scales from a real call count.
-function countReturnCheckInScopeRestCalls(fallbackSinceMs: number): number {
-  const nowMs = Date.now();
-  let timeframesInScope = 0;
-  for (const tf of BACKFILL_TIMEFRAMES) {
-    const candleOpenAtOutageStartMs = getExpectedLatestClosedCandleCloseMs(fallbackSinceMs, tf);
-    const candleCloseAtOutageWindowMs = computeCandleCloseTimeMs(candleOpenAtOutageStartMs, tf);
-    if (nowMs > candleCloseAtOutageWindowMs) {
-      timeframesInScope += 1;
-    }
-  }
-  return activeInstrumentsByMexcSymbol.size * timeframesInScope;
-}
-
-const returnCheckBackground = createReturnCheckBackground({
-  evaluateReconcile: evaluateReturnPendingRestReconcile,
-  countInScopeRestCalls: countReturnCheckInScopeRestCalls,
-  now: () => Date.now(),
-  log: (consoleMessage, collectorType, collectorMessage = consoleMessage, level) => {
-    if (collectorType === 'RETURN_CHECK_STALE_DISCARDED') {
-      console.warn(consoleMessage);
-    } else {
-      console.log(consoleMessage);
-    }
-    appendCollectorLog(collectorType, collectorMessage, level);
-  },
-  baseBudgetMs: RETURN_CHECK_TIME_BUDGET_MS,
-  msPerRestCall: RETURN_CHECK_MS_PER_REST_CALL,
-  returnBlockedLoggedReasons,
-  getFallbackActiveEnteredAtMs: () => fallbackActiveEnteredAtMs,
-});
-async function evaluateRealFailoverStateMachine(nowMs = Date.now()): Promise<void> {
-  if (failoverEvalInFlight) return;
-  failoverEvalInFlight = true;
-  try {
-    const streamHealthMap: Record<string, 'HEALTHY' | 'DEGRADED' | 'STALE' | 'UNAVAILABLE'> = {};
-    for (const s of REQUIRED_PRIMARY_KLINE_STREAMS) {
-      if (simulatedPrimaryOutage) {
-        streamHealthMap[s] = 'UNAVAILABLE';
-      } else {
-        const row = cachedMexcHealthByComponent.get(s);
-        streamHealthMap[s] = (row?.health_state as any) || 'UNAVAILABLE';
-      }
-    }
-
-    let preCheckPass = true;
-    let preCheckReason: string | undefined;
-    if (failoverState === 'FALLBACK_PENDING') {
-      const chk = await checkBinanceFallbackEligibility();
-      preCheckPass = chk.eligible;
-      preCheckReason = chk.reason;
-    }
-
-    // Rule R-5.9.X: reconcile runs detached under a time budget so it never delays the 1 s loop, but it still
-    // gates the transition. restReconcilePass stays false until a completed background check has passed.
-    let restReconcilePass = false;
-    let restReconcileCheckedPairs = 0;
-    if (failoverState === 'RETURN_PENDING' && returnPendingEnteredAtMs !== null) {
-      const returnCheckState = returnCheckBackground.getState();
-      const returnElapsed = nowMs - returnPendingEnteredAtMs;
-      if (returnElapsed >= FAILOVER_RETURN_CONFIRMATION_MS) {
-        if (returnCheckState.inFlight) {
-          // Scaled budget exceeded: stay RETURN_PENDING and log return_check_timeout once.
-          if (!returnCheckState.timedOut && nowMs - returnCheckState.startedAtMs > returnCheckState.budgetMs) {
-            returnCheckState.timedOut = true;
-            const timeoutLog = `return_check_timeout: exceeded ${returnCheckState.budgetMs}ms budget after ${nowMs - returnCheckState.startedAtMs}ms`;
-            console.log(`[Failover] ${timeoutLog}`);
-            appendCollectorLog('RETURN_CHECK_TIMEOUT', timeoutLog, 'warn');
-          }
-        } else if (returnCheckState.lastResult) {
-          if (returnCheckState.lastResult.pass) {
-            restReconcilePass = true;
-            restReconcileCheckedPairs = returnCheckState.lastResult.checkedPairs;
-          } else if (nowMs - returnCheckState.completedAtMs < RETURN_CHECK_RETRY_INTERVAL_MS) {
-            // Recent failure: stay RETURN_PENDING and keep the recorded reason for this cycle.
-            restReconcileCheckedPairs = returnCheckState.lastResult.checkedPairs;
-          } else {
-            // Retry cooldown elapsed: re-run the reconcile so recovery is possible without forcing state.
-            returnCheckBackground.start(returnPendingEnteredAtMs);
-          }
-        } else {
-          returnCheckBackground.start(returnPendingEnteredAtMs);
-        }
-      }
-    }
-
-    const step = evaluateFailoverStateMachineStep({
-      currentState: failoverState,
-      primaryExchange: currentPrimaryExchange,
-      streamHealthMap,
-      nowMs,
-      pendingEnteredAtMs: fallbackPendingEnteredAtMs,
-      returnEnteredAtMs: returnPendingEnteredAtMs,
-      preCheckPass,
-      preCheckReason,
-      restReconcilePass,
-    });
-
-    if (step.action === 'BLOCKED') {
-      if (preCheckReason && !fallbackBlockedLoggedReasons.has(preCheckReason)) {
-        fallbackBlockedLoggedReasons.add(preCheckReason);
-        console.log(`[Failover] ${step.log}`);
-        appendCollectorLog('FAILOVER_BLOCKED', step.log, 'warn');
-      }
-      return;
-    }
-
-    if (step.nextState !== failoverState) {
-      const prevState = failoverState;
-      failoverState = step.nextState;
-      fallbackPendingEnteredAtMs = step.nextPendingEnteredAtMs;
-      returnPendingEnteredAtMs = step.nextReturnEnteredAtMs;
-      if (step.nextState === 'FALLBACK_ACTIVE' && fallbackActiveEnteredAtMs === null) {
-        fallbackActiveEnteredAtMs = nowMs;
-        if (testBackdateAnchorMs !== null) {
-          fallbackActiveEnteredAtMs = testBackdateAnchorMs;
-          testBackdateAnchorMs = null;
-        }
-      } else if (step.nextState === 'PRIMARY_OK') {
-        fallbackActiveEnteredAtMs = null;
-      }
-      if (step.nextState === 'FALLBACK_ACTIVE') {
-        for (const formingCandle of inMemoryFormingCandles.values()) {
-          formingCandle.quality = 'DEGRADED';
-        }
-      } else if (step.nextState === 'PRIMARY_OK') {
-        for (const formingCandle of inMemoryFormingCandles.values()) {
-          formingCandle.quality = 'HEALTHY';
-        }
-      }
-      if (prevState === 'RETURN_PENDING' && step.nextState !== 'RETURN_PENDING') {
-        returnBlockedLoggedReasons.clear();
-      }
-
-      // Rule R-5.9.X: a fresh return-pending cycle gets a fresh background reconcile.
-      if (step.nextState === 'RETURN_PENDING' && prevState !== 'RETURN_PENDING') {
-        returnCheckBackground.reset();
-      }
-
-      let logMsg = step.log;
-      if (step.action === 'CONFIRM_PRIMARY_OK') {
-        const returnCheckState = returnCheckBackground.getState();
-        const rc = returnCheckState.lastResult;
-        logMsg = `Transitioned RETURN_PENDING -> PRIMARY_OK: REST reconcile passed (checked=${rc?.checked ?? 0}, skipped_contract_missing=${rc?.skippedContractMissing ?? 0}, skipped_no_data_both=${rc?.skippedNoDataBoth ?? 0}, failed=${rc?.failed ?? 0}, rest_calls=${rc?.returnCheckRestCallCount ?? returnCheckState.lastRestCallCount}, duration_ms=${rc?.durationMs ?? 0})`;
-      }
-      console.log(`[Failover] ${logMsg}`);
-      appendCollectorLog('FAILOVER_STATE_CHANGED', logMsg);
-
-      const shouldBeFallbackActive = step.isFallbackActive;
-      await pool.query(
-        `UPDATE provider_health SET is_fallback_active = $1, recorded_at = NOW() WHERE provider = 'MEXC';`,
-        [shouldBeFallbackActive]
-      ).catch(() => { });
-      for (const row of cachedMexcHealthByComponent.values()) {
-        row.is_fallback_active = shouldBeFallbackActive;
-      }
-      for (const row of cachedMexcHealthByComponent.values()) {
-        broadcastScannerMessage('PROVIDER_STATUS_CHANGED', row);
-      }
-      await syncBinanceLiveSource(`FAILOVER_${step.nextState}`);
-    } else {
-      fallbackPendingEnteredAtMs = step.nextPendingEnteredAtMs;
-      returnPendingEnteredAtMs = step.nextReturnEnteredAtMs;
-    }
-  } finally {
-    failoverEvalInFlight = false;
-  }
-}
-
-function runFailoverStateMachineSelftest(): {
-  allPassed: boolean;
-  transitions: Array<{
-    transitionId: string;
-    from: FailoverState;
-    to: FailoverState;
-    action: string;
-    pass: boolean;
-    log: string;
-  }>;
-} {
-  const transitions: Array<{
-    transitionId: string;
-    from: FailoverState;
-    to: FailoverState;
-    action: string;
-    pass: boolean;
-    log: string;
-  }> = [];
-
-  const allUnavail: Record<string, 'UNAVAILABLE'> = {
-    KLINE_4H: 'UNAVAILABLE',
-    KLINE_D: 'UNAVAILABLE',
-    KLINE_W: 'UNAVAILABLE',
-    KLINE_M: 'UNAVAILABLE',
-  };
-  const allHealthy: Record<string, 'HEALTHY'> = {
-    KLINE_4H: 'HEALTHY',
-    KLINE_D: 'HEALTHY',
-    KLINE_W: 'HEALTHY',
-    KLINE_M: 'HEALTHY',
-  };
-  const partialHealthy: Record<string, 'HEALTHY' | 'UNAVAILABLE'> = {
-    KLINE_4H: 'HEALTHY',
-    KLINE_D: 'UNAVAILABLE',
-    KLINE_W: 'UNAVAILABLE',
-    KLINE_M: 'UNAVAILABLE',
-  };
-  const oneFailed: Record<string, 'HEALTHY' | 'STALE'> = {
-    KLINE_4H: 'HEALTHY',
-    KLINE_D: 'STALE',
-    KLINE_W: 'HEALTHY',
-    KLINE_M: 'HEALTHY',
-  };
-
-  // 1. PRIMARY_OK -> FALLBACK_PENDING
-  const t1 = evaluateFailoverStateMachineStep({
-    currentState: 'PRIMARY_OK',
-    primaryExchange: 'MEXC',
-    streamHealthMap: allUnavail,
-    nowMs: 1000,
-    pendingEnteredAtMs: null,
-    returnEnteredAtMs: null,
-    preCheckPass: true,
-  });
-  transitions.push({
-    transitionId: '1_PRIMARY_OK_TO_FALLBACK_PENDING',
-    from: 'PRIMARY_OK',
-    to: t1.nextState,
-    action: t1.action,
-    pass: t1.nextState === 'FALLBACK_PENDING' && t1.action === 'ENTER_PENDING',
-    log: t1.log,
-  });
-
-  // 2. FALLBACK_PENDING -> PRIMARY_OK (recovers before 30s)
-  const t2 = evaluateFailoverStateMachineStep({
-    currentState: 'FALLBACK_PENDING',
-    primaryExchange: 'MEXC',
-    streamHealthMap: partialHealthy,
-    nowMs: 15_000,
-    pendingEnteredAtMs: 1000,
-    returnEnteredAtMs: null,
-    preCheckPass: true,
-  });
-  transitions.push({
-    transitionId: '2_FALLBACK_PENDING_TO_PRIMARY_OK_ABORT',
-    from: 'FALLBACK_PENDING',
-    to: t2.nextState,
-    action: t2.action,
-    pass: t2.nextState === 'PRIMARY_OK' && t2.action === 'ABORT_PENDING',
-    log: t2.log,
-  });
-
-  // 3. FALLBACK_PENDING -> FALLBACK_PENDING (30s elapsed but pre-checks fail)
-  const t3 = evaluateFailoverStateMachineStep({
-    currentState: 'FALLBACK_PENDING',
-    primaryExchange: 'MEXC',
-    streamHealthMap: allUnavail,
-    nowMs: 35_000,
-    pendingEnteredAtMs: 1000,
-    returnEnteredAtMs: null,
-    preCheckPass: false,
-    preCheckReason: 'no eligible active instruments with Binance symbol',
-  });
-  transitions.push({
-    transitionId: '3_FALLBACK_PENDING_BLOCKED_PRECHECK',
-    from: 'FALLBACK_PENDING',
-    to: t3.nextState,
-    action: t3.action,
-    pass: t3.nextState === 'FALLBACK_PENDING' && t3.action === 'BLOCKED',
-    log: t3.log,
-  });
-
-  // 4. FALLBACK_PENDING -> FALLBACK_ACTIVE (30s elapsed and pre-checks pass)
-  const t4 = evaluateFailoverStateMachineStep({
-    currentState: 'FALLBACK_PENDING',
-    primaryExchange: 'MEXC',
-    streamHealthMap: allUnavail,
-    nowMs: 35_000,
-    pendingEnteredAtMs: 1000,
-    returnEnteredAtMs: null,
-    preCheckPass: true,
-  });
-  transitions.push({
-    transitionId: '4_FALLBACK_PENDING_TO_FALLBACK_ACTIVE',
-    from: 'FALLBACK_PENDING',
-    to: t4.nextState,
-    action: t4.action,
-    pass:
-      t4.nextState === 'FALLBACK_ACTIVE' &&
-      t4.action === 'ENTER_ACTIVE' &&
-      t4.isFallbackActive === true,
-    log: t4.log,
-  });
-
-  // 5. FALLBACK_ACTIVE -> RETURN_PENDING (primary streams HEALTHY)
-  const t5 = evaluateFailoverStateMachineStep({
-    currentState: 'FALLBACK_ACTIVE',
-    primaryExchange: 'MEXC',
-    streamHealthMap: allHealthy,
-    nowMs: 50_000,
-    pendingEnteredAtMs: null,
-    returnEnteredAtMs: null,
-    preCheckPass: true,
-  });
-  transitions.push({
-    transitionId: '5_FALLBACK_ACTIVE_TO_RETURN_PENDING',
-    from: 'FALLBACK_ACTIVE',
-    to: t5.nextState,
-    action: t5.action,
-    pass: t5.nextState === 'RETURN_PENDING' && t5.action === 'ENTER_RETURN',
-    log: t5.log,
-  });
-
-  // 6. RETURN_PENDING -> FALLBACK_ACTIVE (fails again within 60s)
-  const t6 = evaluateFailoverStateMachineStep({
-    currentState: 'RETURN_PENDING',
-    primaryExchange: 'MEXC',
-    streamHealthMap: oneFailed,
-    nowMs: 80_000,
-    pendingEnteredAtMs: null,
-    returnEnteredAtMs: 50_000,
-    preCheckPass: true,
-  });
-  transitions.push({
-    transitionId: '6_RETURN_PENDING_TO_FALLBACK_ACTIVE_ABORT',
-    from: 'RETURN_PENDING',
-    to: t6.nextState,
-    action: t6.action,
-    pass: t6.nextState === 'FALLBACK_ACTIVE' && t6.action === 'ABORT_RETURN',
-    log: t6.log,
-  });
-
-  // 7. RETURN_PENDING -> PRIMARY_OK (60s confirmed, REST reconcile passed)
-  const t7 = evaluateFailoverStateMachineStep({
-    currentState: 'RETURN_PENDING',
-    primaryExchange: 'MEXC',
-    streamHealthMap: allHealthy,
-    nowMs: 120_000,
-    pendingEnteredAtMs: null,
-    returnEnteredAtMs: 50_000,
-    preCheckPass: true,
-    restReconcilePass: true,
-  });
-  transitions.push({
-    transitionId: '7_RETURN_PENDING_TO_PRIMARY_OK_CONFIRMED',
-    from: 'RETURN_PENDING',
-    to: t7.nextState,
-    action: t7.action,
-    pass:
-      t7.nextState === 'PRIMARY_OK' &&
-      t7.action === 'CONFIRM_PRIMARY_OK' &&
-      t7.isFallbackActive === false,
-    log: t7.log,
-  });
-
-  // 8. RETURN_PENDING -> RETURN_PENDING (60s confirmed, REST reconcile FAILED)
-  const t8 = evaluateFailoverStateMachineStep({
-    currentState: 'RETURN_PENDING',
-    primaryExchange: 'MEXC',
-    streamHealthMap: allHealthy,
-    nowMs: 120_000,
-    pendingEnteredAtMs: null,
-    returnEnteredAtMs: 50_000,
-    preCheckPass: true,
-    restReconcilePass: false,
-  });
-  transitions.push({
-    transitionId: '8_RETURN_PENDING_STAYS_WHEN_RECONCILE_FAILS',
-    from: 'RETURN_PENDING',
-    to: t8.nextState,
-    action: t8.action,
-    pass:
-      t8.nextState === 'RETURN_PENDING' &&
-      t8.action === 'NONE' &&
-      t8.isFallbackActive === true,
-    log: t8.log,
-  });
-
-  const allPassed = transitions.every((t) => t.pass);
-  return { allPassed, transitions };
-}
-
 async function syncDerivedCalendarKlinesHealthFromM(): Promise<void> {
   try {
     const mRes = await pool.query<CachedProviderHealthRow>(
@@ -1482,8 +556,6 @@ async function syncDerivedCalendarKlinesHealthFromM(): Promise<void> {
           component,
           timeframe,
           health_state,
-          is_primary_active,
-          is_fallback_active,
           provider_session_id,
           last_usable_event_at,
           reconnect_count,
@@ -1508,8 +580,6 @@ async function syncDerivedCalendarKlinesHealthFromM(): Promise<void> {
             component,
             timeframe,
             health_state,
-            is_primary_active,
-            is_fallback_active,
             provider_session_id,
             last_usable_event_at,
             reconnect_count,
@@ -1532,22 +602,18 @@ async function syncDerivedCalendarKlinesHealthFromM(): Promise<void> {
               component,
               timeframe,
               health_state,
-              is_primary_active,
-              is_fallback_active,
               provider_session_id,
               last_usable_event_at,
               reconnect_count,
               error_reason
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
             RETURNING
               health_id,
               provider,
               component,
               timeframe,
               health_state,
-              is_primary_active,
-              is_fallback_active,
               provider_session_id,
               last_usable_event_at,
               reconnect_count,
@@ -1559,8 +625,6 @@ async function syncDerivedCalendarKlinesHealthFromM(): Promise<void> {
             derived.component,
             derived.timeframe,
             mRow.health_state,
-            mRow.is_primary_active,
-            mRow.is_fallback_active,
             mRow.provider_session_id,
             mRow.last_usable_event_at,
             mRow.reconnect_count,
@@ -1574,10 +638,7 @@ async function syncDerivedCalendarKlinesHealthFromM(): Promise<void> {
         continue;
       }
 
-      const stateChanged =
-        existing.health_state !== mRow.health_state ||
-        existing.is_primary_active !== mRow.is_primary_active ||
-        existing.is_fallback_active !== mRow.is_fallback_active;
+      const stateChanged = existing.health_state !== mRow.health_state;
 
       if (stateChanged || existing.reconnect_count !== mRow.reconnect_count) {
         const updRes = await pool.query<CachedProviderHealthRow>(
@@ -1585,12 +646,10 @@ async function syncDerivedCalendarKlinesHealthFromM(): Promise<void> {
             UPDATE provider_health
             SET
               health_state = $2,
-              is_primary_active = $3,
-              is_fallback_active = $4,
-              provider_session_id = $5,
-              last_usable_event_at = $6,
-              reconnect_count = $7,
-              error_reason = $8,
+              provider_session_id = $3,
+              last_usable_event_at = $4,
+              reconnect_count = $5,
+              error_reason = $6,
               recorded_at = NOW()
             WHERE health_id = $1
             RETURNING
@@ -1599,8 +658,6 @@ async function syncDerivedCalendarKlinesHealthFromM(): Promise<void> {
               component,
               timeframe,
               health_state,
-              is_primary_active,
-              is_fallback_active,
               provider_session_id,
               last_usable_event_at,
               reconnect_count,
@@ -1610,8 +667,6 @@ async function syncDerivedCalendarKlinesHealthFromM(): Promise<void> {
           [
             existing.health_id,
             mRow.health_state,
-            mRow.is_primary_active,
-            mRow.is_fallback_active,
             mRow.provider_session_id,
             mRow.last_usable_event_at,
             mRow.reconnect_count,
@@ -1695,8 +750,6 @@ async function updateMexcComponentHealth(
             component,
             timeframe,
             health_state,
-            is_primary_active,
-            is_fallback_active,
             provider_session_id,
             last_usable_event_at,
             reconnect_count,
@@ -1752,8 +805,6 @@ async function updateMexcComponentHealth(
           component,
           timeframe,
           health_state,
-          is_primary_active,
-          is_fallback_active,
           provider_session_id,
           last_usable_event_at,
           reconnect_count,
@@ -1819,7 +870,6 @@ async function updateMexcComponentHealth(
       if (component === 'KLINE_M') {
         await syncDerivedCalendarKlinesHealthFromM();
       }
-      void evaluateRealFailoverStateMachine();
     }
   } finally {
     mexcHealthWriteInFlightByComponent.delete(component);
@@ -1831,8 +881,6 @@ async function refreshActiveInstrumentsCache(): Promise<void> {
     instrument_id: string;
     display_symbol: string;
     mexc_symbol: string | null;
-    binance_symbol: string | null;
-    is_binance_fallback_eligible: boolean;
     contract_size: string | null;
   }>(
     `
@@ -1840,8 +888,6 @@ async function refreshActiveInstrumentsCache(): Promise<void> {
         instrument_id,
         display_symbol,
         mexc_symbol,
-        binance_symbol,
-        is_binance_fallback_eligible,
         contract_size::text AS contract_size
       FROM instruments
       WHERE market_type = 'CRYPTO'
@@ -1862,8 +908,6 @@ async function refreshActiveInstrumentsCache(): Promise<void> {
       instrumentId: row.instrument_id,
       displaySymbol: row.display_symbol,
       mexcSymbol: row.mexc_symbol,
-      binanceSymbol: row.binance_symbol ?? null,
-      isBinanceFallbackEligible: Boolean(row.is_binance_fallback_eligible && row.binance_symbol),
       contractSize: Number.isFinite(parsedSize) ? parsedSize : null,
     });
     activeIds.add(row.instrument_id);
@@ -2725,6 +1769,7 @@ async function writeLiquiditySnapshots(): Promise<void> {
   try {
     await refreshActiveInstrumentsCache();
     await fetchMexcBulkRestTickers();
+    const thresholdSettings = await readScannerThresholdSettings();
 
     const seenInstrumentIds = new Set<string>();
     const candidates: Array<{
@@ -2735,7 +1780,6 @@ async function writeLiquiditySnapshots(): Promise<void> {
       turnover24: number;
       rawHoldVol: number | null;
       openInterestUsd: number | null;
-      passesSafety: boolean;
       passesTurnover: boolean;
       passesOi: boolean;
     }> = [];
@@ -2753,20 +1797,18 @@ async function writeLiquiditySnapshots(): Promise<void> {
         ticker.lastPrice
       );
 
-      const passesSafety = ticker.amount24 >= DEFAULT_SAFETY_TURNOVER_THRESHOLD_USD;
-      const passesTurnover = ticker.amount24 >= DEFAULT_USER_TURNOVER_THRESHOLD_USD;
-      const passesOi =
-        openInterestUsd !== null && openInterestUsd >= DEFAULT_USER_OI_THRESHOLD_USD;
+      const turnover24 = Number.isFinite(ticker.amount24) ? ticker.amount24 : ticker.volume24;
+      const passesTurnover = thresholdSettings.turnoverThreshold !== null && turnover24 >= thresholdSettings.turnoverThreshold;
+      const passesOi = thresholdSettings.oiThreshold !== null && openInterestUsd !== null && openInterestUsd >= thresholdSettings.oiThreshold;
 
       candidates.push({
         instrumentId: meta.instrumentId,
         mexcSymbol: meta.mexcSymbol,
         contractSize: meta.contractSize,
         volume24: ticker.volume24,
-        turnover24: ticker.amount24,
+        turnover24,
         rawHoldVol: ticker.holdVol,
         openInterestUsd,
-        passesSafety,
         passesTurnover,
         passesOi,
       });
@@ -2813,6 +1855,7 @@ async function writeLiquiditySnapshots(): Promise<void> {
     const safetyFlags: boolean[] = [];
     const turnoverFlags: boolean[] = [];
     const oiFlags: boolean[] = [];
+    const qualifiedCandidates: BackfillCandidate[] = [];
 
     for (const c of candidates) {
       const depthMetrics = computeOrderBookMetrics(
@@ -2831,9 +1874,18 @@ async function writeLiquiditySnapshots(): Promise<void> {
       spreadBpsList.push(depthMetrics.spreadBps);
       isDepthSubscribedList.push(depthMetrics.isDepthSubscribed);
       isOrderbookFreshList.push(depthMetrics.isOrderbookFresh);
-      safetyFlags.push(c.passesSafety);
+      safetyFlags.push(true);
       turnoverFlags.push(c.passesTurnover);
       oiFlags.push(c.passesOi);
+
+      const liquidityAmountUsd = depthMetrics.bidDepth10Usd === null || depthMetrics.askDepth10Usd === null
+        ? null
+        : depthMetrics.bidDepth10Usd + depthMetrics.askDepth10Usd;
+      const isQualified = qualifiesByScannerThresholds(thresholdSettings, {
+        liquidityAmountUsd,
+        openInterestUsd: c.openInterestUsd,
+        turnover24hUsd: c.turnover24,
+      });
 
       latestLiquiditySnapshotsByInstrument.set(c.instrumentId, {
         turnover24hUsd: c.turnover24,
@@ -2841,8 +1893,27 @@ async function writeLiquiditySnapshots(): Promise<void> {
         openInterestContracts: c.rawHoldVol,
         bidDepth10Usd: depthMetrics.bidDepth10Usd,
         askDepth10Usd: depthMetrics.askDepth10Usd,
-        isLiquidityQualified: Boolean(c.passesSafety && (c.passesTurnover || c.passesOi)),
+        isLiquidityQualified: isQualified,
       });
+
+      if (isQualified) {
+        const meta = activeInstrumentsByMexcSymbol.get(c.mexcSymbol);
+        qualifiedCandidates.push({
+          instrumentId: c.instrumentId,
+          mexcSymbol: c.mexcSymbol,
+        });
+      }
+
+      for (const event of activeEventsById.values()) {
+        if (event.instrument_id !== c.instrumentId) continue;
+        const bidDepth = depthMetrics.bidDepth10Usd === null ? null : String(depthMetrics.bidDepth10Usd);
+        const askDepth = depthMetrics.askDepth10Usd === null ? null : String(depthMetrics.askDepth10Usd);
+        if (event.bid_depth_10_usd !== bidDepth || event.ask_depth_10_usd !== askDepth) {
+          event.bid_depth_10_usd = bidDepth;
+          event.ask_depth_10_usd = askDepth;
+          event._dirtyForBroadcast = true;
+        }
+      }
     }
 
     await pool.query(
@@ -2936,6 +2007,21 @@ async function writeLiquiditySnapshots(): Promise<void> {
       ]
     );
 
+    await pool.query(
+      `
+        UPDATE active_events AS ae
+        SET bid_depth_10_usd = u.bid_depth_10_usd,
+            ask_depth_10_usd = u.ask_depth_10_usd
+        FROM UNNEST(
+          $1::varchar(64)[],
+          $2::numeric[],
+          $3::numeric[]
+        ) AS u(instrument_id, bid_depth_10_usd, ask_depth_10_usd)
+        WHERE ae.instrument_id = u.instrument_id
+      `,
+      [instrumentIds, bidDepths, askDepths]
+    );
+
     appendCollectorLog(
       'LIQUIDITY_SNAPSHOT_WRITTEN',
       `Liquidity snapshots written: ${candidates.length} active instruments (${subscribedDepthSymbols.size} depth-subscribed) at ${snapshotTime.toISOString()}.`
@@ -2943,18 +2029,6 @@ async function writeLiquiditySnapshots(): Promise<void> {
 
     await pruneOldLiquiditySnapshots(snapshotTime);
 
-    const qualifiedCandidates: BackfillCandidate[] = [];
-    for (const c of candidates) {
-      if (c.passesSafety && (c.passesTurnover || c.passesOi)) {
-        const meta = activeInstrumentsByMexcSymbol.get(c.mexcSymbol);
-        qualifiedCandidates.push({
-          instrumentId: c.instrumentId,
-          mexcSymbol: c.mexcSymbol,
-          binanceSymbol: meta?.binanceSymbol ?? null,
-          isBinanceFallbackEligible: Boolean(meta?.isBinanceFallbackEligible),
-        });
-      }
-    }
     syncKlineSubscriptions(qualifiedCandidates.map((c) => c.mexcSymbol));
     void enqueueQualifiedSymbolsForKlineBackfill(qualifiedCandidates);
   } catch (err) {
@@ -3048,19 +2122,6 @@ function mapTimeframeToMexcInterval(
   }
 }
 
-function mapTimeframeToBinanceInterval(tf: BackfillTimeframe): '4h' | '1d' | '1w' | '1M' {
-  switch (tf) {
-    case '4H':
-      return '4h';
-    case 'D':
-      return '1d';
-    case 'W':
-      return '1w';
-    case 'M':
-      return '1M';
-  }
-}
-
 function computeCandleCloseTimeMs(openTimeMs: number, tf: BackfillTimeframe): number {
   switch (tf) {
     case '4H':
@@ -3141,10 +2202,9 @@ async function fetchMexcKlinePage(
 
   let lastError: string | null = null;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
-    if (!collectorActive) return null;
     try {
       await acquireKlineRestRateLimitSlot();
-      const response = await fetch(url, {
+      const response = await fetchScannerMexcRest(interval, url, {
         headers: { Accept: 'application/json' },
         signal: AbortSignal.timeout(15000),
       });
@@ -3241,100 +2301,126 @@ async function fetchMexcKlinePage(
    return null;
  }
 
-async function fetchBinanceKlinePage(
-  binanceSymbol: string,
-  tf: BackfillTimeframe,
-  startTimeMs?: number,
-  endTimeMs?: number,
-  limit = BINANCE_KLINE_MAX_LIMIT_PER_REQUEST
-): Promise<NormalizedKlineBar[] | null> {
-  const interval = mapTimeframeToBinanceInterval(tf);
-  const params = new URLSearchParams({
-    symbol: binanceSymbol,
-    interval,
-    limit: String(Math.min(limit, BINANCE_KLINE_MAX_LIMIT_PER_REQUEST)),
-  });
-  if (startTimeMs !== undefined && Number.isFinite(startTimeMs) && startTimeMs >= 0) {
-    params.set('startTime', String(Math.floor(startTimeMs)));
+type ScanAgeInterval = 'Day1' | 'Hour4' | 'Min60' | 'Min1';
+
+interface ScanAgeBar {
+  openTimeMs: number;
+  closeTimeMs: number;
+  highPrice: number;
+  lowPrice: number;
+}
+
+function getScanAgeIntervals(timeframe: AllCandleTimeframe): ScanAgeInterval[] {
+  if (timeframe === '4H') return ['Min60', 'Min1'];
+  if (timeframe === 'D') return ['Hour4', 'Min60', 'Min1'];
+  if (timeframe === 'W') return ['Day1', 'Hour4', 'Min60', 'Min1'];
+  return ['Day1', 'Hour4', 'Min60', 'Min1'];
+}
+
+function getScanAgeIntervalDurationMs(interval: ScanAgeInterval): number {
+  switch (interval) {
+    case 'Day1': return 24 * 60 * 60 * 1000;
+    case 'Hour4': return 4 * 60 * 60 * 1000;
+    case 'Min60': return 60 * 60 * 1000;
+    case 'Min1': return 60 * 1000;
   }
-  if (endTimeMs !== undefined && Number.isFinite(endTimeMs) && endTimeMs >= 0) {
-    params.set('endTime', String(Math.floor(endTimeMs)));
-  }
+}
 
-  const url = `${BINANCE_KLINES_URL}?${params.toString()}`;
-
-  for (let attempt = 1; attempt <= 2; attempt += 1) {
-    if (!collectorActive) return null;
-    try {
-      await acquireKlineRestRateLimitSlot();
-      const response = await fetch(url, {
-        headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(15000),
-      });
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-      const rawRows = (await response.json()) as unknown;
-      if (!Array.isArray(rawRows)) {
-        throw new Error('Unexpected Binance klines response');
-      }
-
-      const nowMs = Date.now();
-      const bars: NormalizedKlineBar[] = [];
-      for (const item of rawRows) {
-        if (!Array.isArray(item) || item.length < 8) continue;
-        const openTimeMs = Number(item[0]);
-        const openPrice = Number(item[1]);
-        const highPrice = Number(item[2]);
-        const lowPrice = Number(item[3]);
-        const closePrice = Number(item[4]);
-        const volNum = Number(item[5]);
-        const quoteTurnoverNum = Number(item[7]);
-
-        if (
-          !Number.isFinite(openTimeMs) ||
-          openTimeMs <= 0 ||
-          openTimeMs > nowMs + 60_000 ||
-          !Number.isFinite(openPrice) ||
-          !Number.isFinite(highPrice) ||
-          !Number.isFinite(lowPrice) ||
-          !Number.isFinite(closePrice) ||
-          highPrice < lowPrice
-        ) {
-          continue;
-        }
-
-        const closeTimeMs = computeCandleCloseTimeMs(openTimeMs, tf);
-        const isCompleted = closeTimeMs <= nowMs;
-        // PRD 11.3: REST backfill ends at the latest completed candle; WebSocket owns the current forming candle.
-        if (!isCompleted) {
-          continue;
-        }
-
-        bars.push({
-          openTimeMs,
-          closeTimeMs,
-          openPrice,
-          highPrice,
-          lowPrice,
-          closePrice,
-          volumeContracts: Number.isFinite(volNum) ? volNum : null,
-          turnoverUsd: Number.isFinite(quoteTurnoverNum) ? quoteTurnoverNum : null,
-          isCompleted: true,
-          source: 'BINANCE_FALLBACK',
+async function fetchMexcScanAgeBars(
+  mexcSymbol: string,
+  interval: ScanAgeInterval,
+  startMs: number,
+  endMs: number
+): Promise<ScanAgeBar[]> {
+  const durationMs = getScanAgeIntervalDurationMs(interval);
+  const maxWindowMs = durationMs * MEXC_KLINE_MAX_POINTS_PER_REQUEST;
+  const barsByOpenTime = new Map<number, ScanAgeBar>();
+  for (let pageStartMs = startMs; pageStartMs < endMs; pageStartMs += maxWindowMs) {
+    const pageEndMs = Math.min(endMs, pageStartMs + maxWindowMs);
+    const params = new URLSearchParams({
+      interval,
+      start: String(Math.floor(pageStartMs / 1000)),
+      end: String(Math.floor(pageEndMs / 1000)),
+    });
+    const url = `${MEXC_CONTRACT_KLINE_BASE_URL}/${encodeURIComponent(mexcSymbol)}?${params.toString()}`;
+    let page: ScanAgeBar[] | null = null;
+    let lastError = 'MEXC age kline request failed';
+    for (let attempt = 1; attempt <= 3 && page === null; attempt += 1) {
+      try {
+        await acquireKlineRestRateLimitSlot();
+        const response = await fetchScannerMexcRest(interval, url, {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(15000),
         });
-      }
-
-      bars.sort((a, b) => a.openTimeMs - b.openTimeMs);
-      return bars;
-    } catch {
-      if (attempt < 2) {
-        await new Promise((r) => setTimeout(r, 400 * attempt));
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const payload = await response.json() as {
+          success?: boolean;
+          code?: number;
+          message?: string;
+          data?: { time?: number[]; high?: Array<number | string>; low?: Array<number | string> };
+        };
+        if (payload.success === false || (payload.code !== undefined && payload.code !== 0)) {
+          throw new Error(payload.message || `MEXC kline code ${payload.code}`);
+        }
+        const times = Array.isArray(payload.data?.time) ? payload.data.time : [];
+        const highs = Array.isArray(payload.data?.high) ? payload.data.high : [];
+        const lows = Array.isArray(payload.data?.low) ? payload.data.low : [];
+        page = [];
+        for (let i = 0; i < times.length; i += 1) {
+          const openTimeMs = Number(times[i]) * 1000;
+          const highPrice = Number(highs[i]);
+          const lowPrice = Number(lows[i]);
+          if (!Number.isFinite(openTimeMs) || !Number.isFinite(highPrice) || !Number.isFinite(lowPrice)) continue;
+          if (openTimeMs < pageStartMs || openTimeMs >= pageEndMs || highPrice < lowPrice) continue;
+          page.push({ openTimeMs, closeTimeMs: openTimeMs + durationMs, highPrice, lowPrice });
+        }
+      } catch (error) {
+        lastError = error instanceof Error ? error.message : String(error);
+        if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
       }
     }
+    if (page === null) throw new Error(lastError);
+    for (const bar of page) barsByOpenTime.set(bar.openTimeMs, bar);
   }
+  return [...barsByOpenTime.values()].sort((a, b) => a.openTimeMs - b.openTimeMs);
+}
 
-  return null;
+async function findFirstMin1CrossAge(
+  mexcSymbol: string,
+  timeframe: AllCandleTimeframe,
+  referenceCloseMs: number,
+  referenceHigh: number,
+  referenceLow: number,
+  scanAtMs: number
+): Promise<{ high: number | null; low: number | null }> {
+  const intervals = getScanAgeIntervals(timeframe);
+  const intervalBarsCache = new Map<string, Promise<ScanAgeBar[]>>();
+  const loadBars = (interval: ScanAgeInterval, startMs: number, endMs: number) => {
+    const key = `${interval}|${startMs}|${endMs}`;
+    let pending = intervalBarsCache.get(key);
+    if (!pending) {
+      pending = fetchMexcScanAgeBars(mexcSymbol, interval, startMs, endMs);
+      intervalBarsCache.set(key, pending);
+    }
+    return pending;
+  };
+  const findSide = async (side: 'HIGH' | 'LOW'): Promise<number | null> => {
+    let startMs = referenceCloseMs;
+    let endMs = scanAtMs;
+    for (const interval of intervals) {
+      const bars = await loadBars(interval, startMs, endMs);
+      const crossing = bars.find((bar) => side === 'HIGH'
+        ? bar.highPrice > referenceHigh
+        : bar.lowPrice < referenceLow);
+      if (!crossing) return null;
+      if (interval === 'Min1') return crossing.openTimeMs;
+      startMs = crossing.openTimeMs;
+      endMs = Math.min(crossing.closeTimeMs, scanAtMs);
+    }
+    return null;
+  };
+  const [high, low] = await Promise.all([findSide('HIGH'), findSide('LOW')]);
+  return { high, low };
 }
 
 async function fetchTargetClosedCandlesForTimeframe(
@@ -3623,7 +2709,7 @@ interface StoredMonthlyCandleRow {
   closePrice: number;
   volumeContracts: number | null;
   turnoverUsd: number | null;
-  source: 'MEXC' | 'BINANCE' | 'BINANCE_FALLBACK';
+  source: 'MEXC';
 }
 
 async function buildDerivedCalendarCandlesFromM(instrumentId: string): Promise<void> {
@@ -3751,7 +2837,7 @@ async function buildDerivedCalendarCandlesFromM(instrumentId: string): Promise<v
           }
         }
 
-        const derivedSource = resolveDerivedCandleSource(constituentMonths.map((bar) => bar.source));
+        const derivedSource = constituentMonths.length > 0 ? 'MEXC' : null;
         if (derivedSource === null) {
           skippedMixedSourceOpenTimesIso.push(new Date(periodOpenMs).toISOString());
           continue;
@@ -3996,15 +3082,11 @@ function scheduleNextDerivedCalendarBoundaryRun(): void {
       const mInstRes = await pool.query<{
         instrument_id: string;
         mexc_symbol: string | null;
-        binance_symbol: string | null;
-        is_binance_fallback_eligible: boolean;
       }>(
         `
           SELECT
             i.instrument_id,
-            i.mexc_symbol,
-            i.binance_symbol,
-            i.is_binance_fallback_eligible
+            i.mexc_symbol
           FROM instruments i
           WHERE i.instrument_id IN (
             SELECT DISTINCT instrument_id FROM candles WHERE timeframe = 'M'
@@ -4017,8 +3099,6 @@ function scheduleNextDerivedCalendarBoundaryRun(): void {
         candidates.push({
           instrumentId: r.instrument_id,
           mexcSymbol: r.mexc_symbol,
-          binanceSymbol: r.binance_symbol ?? null,
-          isBinanceFallbackEligible: Boolean(r.is_binance_fallback_eligible && r.binance_symbol),
         });
       }
       await enqueueQualifiedSymbolsForKlineBackfill(candidates);
@@ -4032,9 +3112,6 @@ async function backfillInstrumentTimeframe(
   candidate: BackfillCandidate,
   tf: BackfillTimeframe
 ): Promise<boolean> {
-  if (selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) !== 'MEXC') {
-    return false;
-  }
   const key = `${candidate.instrumentId}|${tf}`;
   const nowMs = Date.now();
   const existingBoundsRes = await pool.query<{
@@ -4078,9 +3155,6 @@ async function backfillInstrumentTimeframe(
   const hasInternalGap = existingCount > 1 && spanBars > existingCount;
   const expectedCloseMs = getExpectedLatestClosedCandleCloseMs(nowMs, tf);
 
-  if (selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) !== 'MEXC') {
-    return false;
-  }
 
   if (existingCount === 0 && !shouldRecheckNoHistoryTimeframe(key, tf, nowMs)) {
     return true;
@@ -4099,17 +3173,11 @@ async function backfillInstrumentTimeframe(
   }
 
   if (existingCount > 0 && maxOpenSec !== null && !hasInternalGap) {
-    if (selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) !== 'MEXC') {
-      return false;
-    }
     const forwardBars = await fetchIncrementalForwardCandlesForTimeframe(
       candidate,
       tf,
       Math.max(0, maxOpenSec - 86400)
     );
-    if (selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) !== 'MEXC') {
-      return false;
-    }
     if (forwardBars && forwardBars.length > 0) {
       await upsertCandlesAndMarkReference(candidate.instrumentId, tf, forwardBars);
       if (tf === 'M') {
@@ -4121,13 +3189,7 @@ async function backfillInstrumentTimeframe(
     return true;
   }
 
-  if (selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) !== 'MEXC') {
-    return false;
-  }
   const fullResult = await fetchTargetClosedCandlesForTimeframe(candidate, tf);
-  if (selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) !== 'MEXC') {
-    return false;
-  }
   if (fullResult) {
     const checkedNowMs = Date.now();
     if (fullResult.bars.length > 0) {
@@ -4150,137 +3212,10 @@ async function backfillInstrumentTimeframe(
   return true;
 }
 
-async function runUtcMonthBoundaryTest(): Promise<MonthBoundaryComparisonResult | null> {
-  try {
-    await acquireKlineRestRateLimitSlot();
-    const mexcRes = await fetch(
-      `${MEXC_CONTRACT_KLINE_BASE_URL}/BTC_USDT?interval=Month1`,
-      {
-        headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(15000),
-      }
-    );
-    if (!mexcRes.ok) {
-      throw new Error(`MEXC Month1 HTTP ${mexcRes.status}`);
-    }
-    const mexcJson = (await mexcRes.json()) as {
-      data?: {
-        time?: number[];
-        open?: Array<number | string>;
-        high?: Array<number | string>;
-        low?: Array<number | string>;
-        close?: Array<number | string>;
-      };
-    };
-
-    const mexcTimes = Array.isArray(mexcJson?.data?.time) ? mexcJson.data.time : [];
-    const mexcOpens = Array.isArray(mexcJson?.data?.open) ? mexcJson.data?.open : [];
-    const mexcHighs = Array.isArray(mexcJson?.data?.high) ? mexcJson.data?.high : [];
-    const mexcLows = Array.isArray(mexcJson?.data?.low) ? mexcJson.data?.low : [];
-    const mexcCloses = Array.isArray(mexcJson?.data?.close) ? mexcJson.data?.close : [];
-
-    const mexcFirst3MonthlyCandles: MonthBoundaryCandleSample[] = [];
-    for (let i = 0; i < Math.min(3, mexcTimes.length); i += 1) {
-      const sec = Number(mexcTimes[i]);
-      const ms = sec * 1000;
-      mexcFirst3MonthlyCandles.push({
-        openTimeUnixSec: sec,
-        openTimeMs: ms,
-        openTimeIso: new Date(ms).toISOString(),
-        open: Number(mexcOpens[i]),
-        high: Number(mexcHighs[i]),
-        low: Number(mexcLows[i]),
-        close: Number(mexcCloses[i]),
-      });
-    }
-
-    await acquireKlineRestRateLimitSlot();
-    const binRes = await fetch(
-      `${BINANCE_KLINES_URL}?symbol=BTCUSDT&interval=1M&limit=1500&startTime=0`,
-      {
-        headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(15000),
-      }
-    );
-    const binanceFirst3MonthlyCandles: MonthBoundaryCandleSample[] = [];
-    const binanceMatching2020JuneToAugustCandles: MonthBoundaryCandleSample[] = [];
-
-    if (binRes.ok) {
-      const binRows = (await binRes.json()) as unknown;
-      if (Array.isArray(binRows)) {
-        for (let i = 0; i < Math.min(3, binRows.length); i += 1) {
-          const k = binRows[i] as unknown[];
-          const ms = Number(k[0]);
-          binanceFirst3MonthlyCandles.push({
-            openTimeMs: ms,
-            openTimeIso: new Date(ms).toISOString(),
-            open: Number(k[1]),
-            high: Number(k[2]),
-            low: Number(k[3]),
-            close: Number(k[4]),
-          });
-        }
-
-        const firstMexcMs = mexcFirst3MonthlyCandles[0]?.openTimeMs ?? 0;
-        const matching = (binRows as unknown[][])
-          .filter((k) => Number(k[0]) >= firstMexcMs)
-          .slice(0, 3);
-        for (const k of matching) {
-          const ms = Number(k[0]);
-          binanceMatching2020JuneToAugustCandles.push({
-            openTimeMs: ms,
-            openTimeIso: new Date(ms).toISOString(),
-            open: Number(k[1]),
-            high: Number(k[2]),
-            low: Number(k[3]),
-            close: Number(k[4]),
-          });
-        }
-      }
-    }
-
-    const mexcOpensAtUtcMidnightOn1st =
-      mexcFirst3MonthlyCandles.length === 3 &&
-      mexcFirst3MonthlyCandles.every((c) => {
-        const d = new Date(c.openTimeMs);
-        return (
-          d.getUTCDate() === 1 &&
-          d.getUTCHours() === 0 &&
-          d.getUTCMinutes() === 0 &&
-          d.getUTCSeconds() === 0 &&
-          d.getUTCMilliseconds() === 0
-        );
-      });
-
-    const openTimesMatchForOverlappingMonths =
-      mexcFirst3MonthlyCandles.length === 3 &&
-      binanceMatching2020JuneToAugustCandles.length === 3 &&
-      mexcFirst3MonthlyCandles.every(
-        (m, idx) => m.openTimeMs === binanceMatching2020JuneToAugustCandles[idx].openTimeMs
-      );
-
-    const result: MonthBoundaryComparisonResult = {
-      testedAt: new Date().toISOString(),
-      mexcSymbol: 'BTC_USDT',
-      binanceSymbol: 'BTCUSDT',
-      mexcOpensAtUtcMidnightOn1st,
-      mexcFirst3MonthlyCandles,
-      binanceFirst3MonthlyCandles,
-      binanceMatching2020JuneToAugustCandles,
-      openTimesMatchForOverlappingMonths,
-    };
-    cachedMonthBoundaryComparison = result;
-    return result;
-  } catch {
-    return cachedMonthBoundaryComparison;
-  }
-}
-
 async function drainKlineBackfillQueue(): Promise<void> {
   while (
     collectorActive &&
     !klineBackfillPaused &&
-    selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) === 'MEXC' &&
     activeKlineBackfillWorkers < KLINE_BACKFILL_CONCURRENCY &&
     klineBackfillQueue.length > 0
   ) {
@@ -4289,23 +3224,13 @@ async function drainKlineBackfillQueue(): Promise<void> {
 
     activeKlineBackfillWorkers += 1;
     void (async () => {
-      let deferredForPrimary = false;
       try {
         for (const tf of BACKFILL_TIMEFRAMES) {
           if (!collectorActive || klineBackfillPaused) break;
-          if (selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) !== 'MEXC') {
-            deferredForPrimary = true;
-            break;
-          }
-          if (!(await backfillInstrumentTimeframe(candidate, tf))) {
-            deferredForPrimary = true;
-            break;
-          }
+          await backfillInstrumentTimeframe(candidate, tf);
         }
-        if (!deferredForPrimary) {
-          klineBackfillCompletedInstrumentsCount += 1;
-          klineBackfillLastRunAt = new Date().toISOString();
-        }
+        klineBackfillCompletedInstrumentsCount += 1;
+        klineBackfillLastRunAt = new Date().toISOString();
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unknown backfill error';
         appendCollectorLog(
@@ -4314,16 +3239,11 @@ async function drainKlineBackfillQueue(): Promise<void> {
           'warn'
         );
       } finally {
-        if (deferredForPrimary) {
-          klineBackfillQueue.unshift(candidate);
-        } else {
-          klineBackfillQueuedInstruments.delete(candidate.instrumentId);
-        }
+        klineBackfillQueuedInstruments.delete(candidate.instrumentId);
         activeKlineBackfillWorkers -= 1;
         if (
           klineBackfillQueue.length > 0 &&
-          !klineBackfillPaused &&
-          selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) === 'MEXC'
+          !klineBackfillPaused
         ) {
           void drainKlineBackfillQueue();
         } else if (activeKlineBackfillWorkers === 0 && klineBackfillQueue.length === 0) {
@@ -4599,9 +3519,9 @@ interface GapRecord {
   status: 'OPEN' | 'REPAIRED' | 'UNRECOVERABLE';
   repair_attempt_count: number;
   last_attempt_at: Date | null;
-  last_attempt_exchange: 'MEXC' | 'BINANCE' | null;
+  last_attempt_exchange: 'MEXC' | null;
   repaired_at: Date | null;
-  repair_source: 'MEXC' | 'BINANCE' | null;
+  repair_source: 'MEXC' | null;
   notes: string | null;
 }
 
@@ -4664,8 +3584,7 @@ async function getTrackedInstrumentIdsForGapEngine(client?: Pool | PoolClient): 
       FROM liquidity_snapshots ls
       JOIN latest_run lr ON ls.snapshot_time = lr.snapshot_time
       JOIN instruments i ON i.instrument_id = ls.instrument_id
-      WHERE ls.passes_default_safety = TRUE
-        AND (ls.passes_default_turnover = TRUE OR ls.passes_default_oi = TRUE)
+      WHERE ${scannerThresholdQualificationSql('ls')}
         AND i.status = 'ACTIVE'
         AND i.is_public_api_available = TRUE
         AND i.mexc_symbol IS NOT NULL
@@ -4772,22 +3691,8 @@ async function repairEligibleCandleGaps(
   deps?: RepairGapDeps
 ): Promise<GapRepairRunResult> {
   const db = deps?.client ?? options?.deps?.client ?? pool;
-  if (selectGapRepairSource(currentPrimaryExchange, resolveActiveBinanceSource()) === null) {
-    return {
-      eligibleGapsCount: 0,
-      skippedNotEligibleCount: 0,
-      attemptedGapsCount: 0,
-      repairedGapsCount: 0,
-      unrecoverableGapsCount: 0,
-      stillOpenGapsCount: 0,
-      candlesInsertedTotal: 0,
-      rebuiltDerivedInstrumentCount: 0,
-      stoppedOn429: false,
-      gapDetails: [],
-    };
-  }
   const injectedFetcher = deps?.fetchBars ?? options?.deps?.fetchBars;
-  const repairSource = currentPrimaryExchange;
+  const repairSource = 'MEXC';
   const ignoreSpacing = options?.ignoreSpacing ?? options?.force ?? false;
   const targetTf = options?.timeframe;
   const targetInstrumentId = options?.instrumentId;
@@ -4876,52 +3781,6 @@ async function repairEligibleCandleGaps(
 
   for (const gap of eligibleGaps) {
     let repairSymbol: string | null = null;
-    if (repairSource === 'BINANCE') {
-      const instRow = await db.query<{ binance_symbol: string | null }>(
-        `SELECT binance_symbol FROM instruments WHERE instrument_id = $1`,
-        [gap.instrument_id]
-      );
-      repairSymbol = instRow.rows[0]?.binance_symbol ?? null;
-      if (!repairSymbol) {
-        skippedNotEligible += 1;
-        continue;
-      }
-
-      const borderRes = await db.query<{
-        before_source: string | null;
-        after_source: string | null;
-      }>(
-        `SELECT
-           (SELECT source FROM candles
-            WHERE instrument_id = $1 AND timeframe = $2
-              AND candle_open_time = $3::timestamptz - CASE $2
-                WHEN '4H' THEN INTERVAL '4 hours'
-                WHEN 'D' THEN INTERVAL '1 day'
-                WHEN 'W' THEN INTERVAL '7 days'
-                WHEN 'M' THEN INTERVAL '1 month' END
-              AND is_completed = TRUE) AS before_source,
-           (SELECT source FROM candles
-            WHERE instrument_id = $1 AND timeframe = $2
-              AND candle_open_time = $4::timestamptz + CASE $2
-                WHEN '4H' THEN INTERVAL '4 hours'
-                WHEN 'D' THEN INTERVAL '1 day'
-                WHEN 'W' THEN INTERVAL '7 days'
-                WHEN 'M' THEN INTERVAL '1 month' END
-              AND is_completed = TRUE) AS after_source`,
-        [gap.instrument_id, gap.timeframe, gap.gap_start_open_time, gap.gap_end_open_time]
-      );
-      const borders = borderRes.rows[0];
-      if (!isGapRepairCandidateEligible(
-        repairSource,
-        resolveActiveBinanceSource(),
-        repairSymbol,
-        borders?.before_source ?? null,
-        borders?.after_source ?? null,
-      )) {
-        skippedNotEligible += 1;
-        continue;
-      }
-    } else {
       for (const meta of activeInstrumentsByMexcSymbol.values()) {
         if (meta.instrumentId === gap.instrument_id) {
           repairSymbol = meta.mexcSymbol;
@@ -4935,9 +3794,8 @@ async function repairEligibleCandleGaps(
         );
         repairSymbol = instRow.rows[0]?.mexc_symbol ?? null;
       }
-    }
 
-    if (repairSource === 'MEXC') attemptedCount += 1;
+    attemptedCount += 1;
     if (!repairSymbol) {
       const nextAttemptCount = gap.repair_attempt_count + 1;
       const isUnrecoverable = nextAttemptCount >= GAP_REPAIR_MAX_ATTEMPTS;
@@ -4972,7 +3830,6 @@ async function repairEligibleCandleGaps(
       continue;
     }
 
-    if (repairSource === 'BINANCE') attemptedCount += 1;
 
     const gapStartMs = new Date(gap.gap_start_open_time).getTime();
     const gapEndMs = new Date(gap.gap_end_open_time).getTime();
@@ -4985,9 +3842,7 @@ async function repairEligibleCandleGaps(
     try {
       bars = injectedFetcher
         ? await injectedFetcher(repairSymbol, gap.timeframe, startSec, endSec)
-        : repairSource === 'BINANCE'
-          ? await fetchBinanceKlinePage(repairSymbol, gap.timeframe, startSec * 1000, endSec * 1000)
-          : await fetchMexcKlinePage(repairSymbol, gap.timeframe, startSec, endSec);
+        : await fetchMexcKlinePage(repairSymbol, gap.timeframe, startSec, endSec);
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       fetchError = errMsg;
@@ -4999,9 +3854,7 @@ async function repairEligibleCandleGaps(
 
     // C4 Rule 1: A fetch that returns null (error) is NOT counted as an attempt
     if (bars === null) {
-      const notes = repairSource === 'MEXC'
-        ? (fetchError ? `Fetch error: ${fetchError}` : 'Fetch returned null (error)')
-        : (fetchError ? `BINANCE fetch error: ${fetchError}` : 'BINANCE fetch returned null (error)');
+      const notes = fetchError ? `Fetch error: ${fetchError}` : 'Fetch returned null (error)';
       await db.query(
         `
           UPDATE candle_gaps
@@ -5113,9 +3966,7 @@ async function repairEligibleCandleGaps(
 
     if (isFullyRepaired) {
       nextStatus = 'REPAIRED';
-      notes = repairSource === 'MEXC'
-        ? `Fully repaired: inserted ${insertedForThisGap}/${gap.missing_candle_count} candles`
-        : `BINANCE fully repaired: inserted ${insertedForThisGap}/${gap.missing_candle_count} candles`;
+      notes = `Fully repaired: inserted ${insertedForThisGap}/${gap.missing_candle_count} candles`;
       repairedCount += 1;
       await db.query(
         `
@@ -5136,9 +3987,7 @@ async function repairEligibleCandleGaps(
     } else if (isPartialRepaired) {
       // C4 Rule 3: a partly filled gap row is closed REPAIRED with notes 'partial: n of m filled' and the remaining runs become new rows with 0 attempts
       nextStatus = 'REPAIRED';
-      notes = repairSource === 'MEXC'
-        ? `partial: ${insertedForThisGap} of ${gap.missing_candle_count} filled`
-        : `BINANCE partial: ${insertedForThisGap} of ${gap.missing_candle_count} filled`;
+      notes = `partial: ${insertedForThisGap} of ${gap.missing_candle_count} filled`;
       repairedCount += 1;
       await db.query(
         `
@@ -5170,7 +4019,6 @@ async function repairEligibleCandleGaps(
             repair_attempt_count = $1::integer,
             last_attempt_at = NOW(),
             last_attempt_exchange = $4::varchar(16),
-            repair_source = CASE WHEN $4::varchar(32) = 'BINANCE' THEN $4::varchar(32) ELSE repair_source END,
             notes = $2::text,
             updated_at = NOW()
           WHERE gap_id = $3::bigint
@@ -5189,7 +4037,6 @@ async function repairEligibleCandleGaps(
             repair_attempt_count = $1::integer,
             last_attempt_at = NOW(),
             last_attempt_exchange = $4::varchar(16),
-            repair_source = CASE WHEN $4::varchar(32) = 'BINANCE' THEN $4::varchar(32) ELSE repair_source END,
             notes = $2::text,
             updated_at = NOW()
           WHERE gap_id = $3::bigint
@@ -5265,28 +4112,6 @@ async function runGapReconciliation(options?: {
   repair: GapRepairRunResult;
   skippedReason?: string;
 }> {
-  const repairSource = selectGapRepairSource(currentPrimaryExchange, resolveActiveBinanceSource());
-  if (repairSource === null) {
-    const skippedReason = 'skipped: BINANCE_FALLBACK does not repair gaps';
-    console.log(`[GapReconcile] ${skippedReason}`);
-    appendCollectorLog('GAP_RECONCILE_SKIPPED', skippedReason);
-    return {
-      detection: { trackedCount: 0, detectedCount: 0, insertedGapsCount: 0 },
-      repair: {
-        eligibleGapsCount: 0,
-        skippedNotEligibleCount: 0,
-        attemptedGapsCount: 0,
-        repairedGapsCount: 0,
-        unrecoverableGapsCount: 0,
-        stillOpenGapsCount: 0,
-        candlesInsertedTotal: 0,
-        rebuiltDerivedInstrumentCount: 0,
-        stoppedOn429: false,
-        gapDetails: [],
-      },
-      skippedReason,
-    };
-  }
 
   if (isGapReconcileInProgress) {
     throw new Error('Gap reconciliation is already in progress');
@@ -5494,55 +4319,6 @@ function mapMexcStateToInstrumentStatus(
   return 'INACTIVE';
 }
 
-async function fetchBinanceEquivalenceMap(): Promise<{
-  map: Map<string, string> | null;
-  blockedReason: string | null;
-}> {
-  try {
-    const response = await fetch(BINANCE_EXCHANGE_INFO_URL, {
-      headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(15000),
-    });
-
-    if (!response.ok) {
-      const reason = `Binance /fapi/v1/exchangeInfo returned HTTP ${response.status}; continuing with MEXC only.`;
-      console.warn(`[Collector] ${reason}`);
-      return { map: null, blockedReason: reason };
-    }
-
-    const body = (await response.json()) as { symbols?: BinanceSymbolInfo[] };
-    if (!Array.isArray(body?.symbols)) {
-      const reason = 'Binance /fapi/v1/exchangeInfo returned unexpected payload; continuing with MEXC only.';
-      console.warn(`[Collector] ${reason}`);
-      return { map: null, blockedReason: reason };
-    }
-
-    // Keyed by normalized "baseAsset|quoteAsset|marginAsset" for active PERPETUAL contracts
-    const equivalenceMap = new Map<string, string>();
-    for (const sym of body.symbols) {
-      if (
-        sym.contractType === 'PERPETUAL' &&
-        sym.status === 'TRADING' &&
-        typeof sym.symbol === 'string' &&
-        typeof sym.baseAsset === 'string' &&
-        typeof sym.quoteAsset === 'string' &&
-        ALLOWED_QUOTE_ASSETS.includes(sym.quoteAsset.toUpperCase())
-      ) {
-        const settlement = typeof sym.marginAsset === 'string' ? sym.marginAsset : sym.quoteAsset;
-        const key = `${sym.baseAsset.toUpperCase()}|${sym.quoteAsset.toUpperCase()}|${settlement.toUpperCase()}`;
-        equivalenceMap.set(key, sym.symbol);
-      }
-    }
-
-    return { map: equivalenceMap, blockedReason: null };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Unknown fetch error';
-    const reason = `Binance /fapi/v1/exchangeInfo request failed (${msg}); continuing with MEXC only.`;
-    console.warn(`[Collector] ${reason}`);
-    return { map: null, blockedReason: reason };
-  }
-}
-
 async function runMexcContractDiscovery(): Promise<void> {
   if (!collectorActive) {
     return;
@@ -5574,20 +4350,16 @@ async function runMexcContractDiscovery(): Promise<void> {
       throw new Error('MEXC contract/detail returned empty contract list');
     }
 
-    const binanceResult = await fetchBinanceEquivalenceMap();
-    const binanceMap = binanceResult.map;
 
     const seenActivePerpIds = new Set<string>();
     const activeIds: string[] = [];
     const activeDisplaySymbols: string[] = [];
     const activeMexcSymbols: string[] = [];
-    const activeBinanceSymbols: Array<string | null> = [];
     const activeBaseAssets: string[] = [];
     const activeQuoteAssets: string[] = [];
     const activeSettlementAssets: string[] = [];
     const activeContractSizes: Array<number | null> = [];
     const activePublicApis: boolean[] = [];
-    const activeBinanceEligibles: boolean[] = [];
     const activeMetadataJsonList: string[] = [];
 
     const inactiveIds: string[] = [];
@@ -5626,18 +4398,6 @@ async function runMexcContractDiscovery(): Promise<void> {
 
       const isEligibleActivePerp = status === 'ACTIVE' && isPerpetual;
 
-      let binanceSymbol: string | null = null;
-      let isBinanceFallbackEligible = false;
-
-      if (isEligibleActivePerp && binanceMap) {
-        const lookupKey = `${baseAsset}|${quoteAsset}|${settlementAsset}`;
-        const matchedBinanceSymbol = binanceMap.get(lookupKey) ?? null;
-        if (matchedBinanceSymbol) {
-          binanceSymbol = matchedBinanceSymbol;
-          isBinanceFallbackEligible = true;
-        }
-      }
-
       const normalizationMetadata = {
         mexc_state: item.state ?? null,
         mexc_future_type: item.futureType ?? null,
@@ -5647,8 +4407,6 @@ async function runMexcContractDiscovery(): Promise<void> {
         price_unit: item.priceUnit ?? null,
         vol_unit: item.volUnit ?? null,
         max_leverage: item.maxLeverage ?? null,
-        binance_equivalence_checked: binanceMap !== null,
-        binance_blocked_reason: binanceResult.blockedReason,
       };
 
       if (isEligibleActivePerp) {
@@ -5658,13 +4416,11 @@ async function runMexcContractDiscovery(): Promise<void> {
         activeIds.push(instrumentId);
         activeDisplaySymbols.push(displaySymbol);
         activeMexcSymbols.push(mexcSymbol);
-        activeBinanceSymbols.push(binanceSymbol);
         activeBaseAssets.push(baseAsset);
         activeQuoteAssets.push(quoteAsset);
         activeSettlementAssets.push(settlementAsset);
         activeContractSizes.push(contractSize);
         activePublicApis.push(isPublicApiAvailable);
-        activeBinanceEligibles.push(isBinanceFallbackEligible);
         activeMetadataJsonList.push(JSON.stringify(normalizationMetadata));
       } else {
         inactiveIds.push(instrumentId);
@@ -5682,7 +4438,6 @@ async function runMexcContractDiscovery(): Promise<void> {
             market_type,
             display_symbol,
             mexc_symbol,
-            binance_symbol,
             tiingo_symbol,
             twelvedata_symbol,
             base_asset,
@@ -5693,7 +4448,6 @@ async function runMexcContractDiscovery(): Promise<void> {
             is_perpetual,
             status,
             is_public_api_available,
-            is_binance_fallback_eligible,
             normalization_metadata,
             updated_at
           )
@@ -5702,7 +4456,6 @@ async function runMexcContractDiscovery(): Promise<void> {
             'CRYPTO',
             u.display_symbol,
             u.mexc_symbol,
-            u.binance_symbol,
             NULL,
             NULL,
             u.base_asset,
@@ -5713,41 +4466,32 @@ async function runMexcContractDiscovery(): Promise<void> {
             TRUE,
             'ACTIVE',
             u.is_public_api_available,
-            u.is_binance_fallback_eligible,
             u.normalization_metadata::jsonb,
             NOW()
           FROM UNNEST(
             $1::varchar(64)[],
             $2::varchar(32)[],
             $3::varchar(64)[],
-            $4::varchar(64)[],
+            $4::varchar(32)[],
             $5::varchar(32)[],
             $6::varchar(32)[],
-            $7::varchar(32)[],
-            $8::numeric[],
-            $9::boolean[],
-            $10::boolean[],
-            $11::text[]
+            $7::numeric[],
+            $8::boolean[],
+            $9::text[]
           ) AS u(
             instrument_id,
             display_symbol,
             mexc_symbol,
-            binance_symbol,
             base_asset,
             quote_asset,
             settlement_asset,
             contract_size,
             is_public_api_available,
-            is_binance_fallback_eligible,
             normalization_metadata
           )
           ON CONFLICT (instrument_id) DO UPDATE SET
             display_symbol = EXCLUDED.display_symbol,
             mexc_symbol = EXCLUDED.mexc_symbol,
-            binance_symbol = CASE
-              WHEN $12::boolean THEN EXCLUDED.binance_symbol
-              ELSE instruments.binance_symbol
-            END,
             base_asset = EXCLUDED.base_asset,
             quote_asset = EXCLUDED.quote_asset,
             settlement_asset = EXCLUDED.settlement_asset,
@@ -5756,10 +4500,6 @@ async function runMexcContractDiscovery(): Promise<void> {
             is_perpetual = EXCLUDED.is_perpetual,
             status = EXCLUDED.status,
             is_public_api_available = EXCLUDED.is_public_api_available,
-            is_binance_fallback_eligible = CASE
-              WHEN $12::boolean THEN EXCLUDED.is_binance_fallback_eligible
-              ELSE instruments.is_binance_fallback_eligible
-            END,
             normalization_metadata = EXCLUDED.normalization_metadata,
             updated_at = NOW()
         `,
@@ -5767,15 +4507,12 @@ async function runMexcContractDiscovery(): Promise<void> {
           activeIds,
           activeDisplaySymbols,
           activeMexcSymbols,
-          activeBinanceSymbols,
           activeBaseAssets,
           activeQuoteAssets,
           activeSettlementAssets,
           activeContractSizes,
           activePublicApis,
-          activeBinanceEligibles,
           activeMetadataJsonList,
-          binanceMap !== null,
         ]
       );
     }
@@ -5787,7 +4524,6 @@ async function runMexcContractDiscovery(): Promise<void> {
           SET
             status = u.status,
             is_public_api_available = u.is_public_api_available,
-            is_binance_fallback_eligible = FALSE,
             normalization_metadata = u.normalization_metadata::jsonb,
             updated_at = NOW()
           FROM UNNEST(
@@ -5827,7 +4563,6 @@ async function runMexcContractDiscovery(): Promise<void> {
           UPDATE instruments
           SET
             status = 'INACTIVE',
-            is_binance_fallback_eligible = FALSE,
             updated_at = NOW()
           WHERE market_type = 'CRYPTO'
             AND status = 'ACTIVE'
@@ -5956,7 +4691,7 @@ interface DerivedFormingRollupResult {
   completedMonthsCount: number;
   requiredMonthsCount: number;
   liveMonthIncluded: boolean;
-  source: 'MEXC' | 'BINANCE' | 'BINANCE_FALLBACK' | 'MIXED' | null;
+  source: 'MEXC' | 'MIXED' | null;
 }
 
 const DIRECT_KLINE_COMPONENTS: ReadonlyArray<{
@@ -6163,10 +4898,7 @@ async function checkKlineStartupGapAndCatchUp(
   interval: MexcKlineInterval,
   currentTSec: number
 ): Promise<void> {
-  if (
-    !collectorActive ||
-    selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) !== 'MEXC'
-  ) return;
+  if (!collectorActive) return;
   try {
     const res = await pool.query<{ max_open_sec: string | null }>(
       `
@@ -6191,8 +4923,6 @@ async function checkKlineStartupGapAndCatchUp(
         {
           instrumentId: meta.instrumentId,
           mexcSymbol: meta.mexcSymbol,
-          binanceSymbol: meta.binanceSymbol,
-          isBinanceFallbackEligible: meta.isBinanceFallbackEligible,
         },
         tf
       );
@@ -6201,8 +4931,6 @@ async function checkKlineStartupGapAndCatchUp(
         {
           instrumentId: meta.instrumentId,
           mexcSymbol: meta.mexcSymbol,
-          binanceSymbol: meta.binanceSymbol,
-          isBinanceFallbackEligible: meta.isBinanceFallbackEligible,
         },
       ]);
     }
@@ -6317,7 +5045,7 @@ async function upsertConfirmedClosedCandleInTransaction(
     q: number | null;
     a: number | null;
   },
-  source: 'MEXC' | 'BINANCE' | 'BINANCE_FALLBACK' = 'MEXC'
+  source: 'MEXC' = 'MEXC'
 ): Promise<void> {
   const client = await pool.connect();
   try {
@@ -6874,8 +5602,7 @@ function connectMexcKlineWs(): void {
 
       // Startup gap check on the first push per symbol/interval
       if (
-        selectBackfillSource(currentPrimaryExchange, resolveActiveBinanceSource()) === 'MEXC' &&
-        !startupGapCheckedKlinePairs.has(pairKey)
+            !startupGapCheckedKlinePairs.has(pairKey)
       ) {
         startupGapCheckedKlinePairs.add(pairKey);
         void checkKlineStartupGapAndCatchUp(meta, tf, interval, tSec);
@@ -6962,7 +5689,7 @@ function connectMexcKlineWs(): void {
         q,
         a,
         source: 'MEXC',
-        quality: failoverState === 'FALLBACK_ACTIVE' ? 'DEGRADED' : 'HEALTHY',
+        quality: 'HEALTHY',
         updatedAtMs: nowMs,
         updatedAtIso: now.toISOString(),
       });
@@ -7185,7 +5912,7 @@ async function computeLiveDerivedFormingCandles(
       }
     }
 
-    const source = resolveDerivedFormingCandleSource(allParts.map((part) => part.source));
+    const source = allParts.length > 0 ? 'MEXC' : null;
 
     out[cfg.tf] = {
       timeframe: cfg.tf,
@@ -7214,14 +5941,6 @@ async function computeLiveDerivedFormingCandles(
 // ============================================================================
 
 export type AllCandleTimeframe = (typeof ALL_CANDLE_TIMEFRAMES)[number];
-export type ReferenceSide = 'HIGH' | 'LOW';
-export type FinalEventOutcome =
-  | 'HIGH BREAK'
-  | 'HIGH SWEEP'
-  | 'LOW BREAK'
-  | 'LOW SWEEP'
-  | 'SAME_LEVEL';
-
 const EVENT_UPDATED_WS_THROTTLE_MS = 1000;
 const CLUSTER_ENGINE_SETTINGS = Object.freeze({
   market: 'CRYPTO',
@@ -7235,91 +5954,11 @@ const OVERDUE_RESOLVER_INTERVAL_MS = 5 * 60 * 1000;
 const OVERDUE_RESOLVER_THRESHOLD_MS = 3 * 60 * 1000;
 const EVENT_RING_BUFFER_MAX = 50;
 
-export interface PureCrossDetectorState {
-  armed: boolean;
-  lastTickPrice: number | null;
-}
-
-export interface PureCrossCheckInput {
-  side: ReferenceSide;
-  referenceLevel: number;
-  prevState: PureCrossDetectorState;
-  newPrice: number;
-  hasActiveEvent: boolean;
-  currentRecrossCount: number;
-}
-
-export interface PureCrossCheckOutput {
-  nextState: PureCrossDetectorState;
-  crossed: boolean;
-  action: 'NONE' | 'CREATE_EVENT' | 'INCREMENT_RECROSS';
-  nextRecrossCount: number;
-}
-
 // Step 5.7 Rule 1 & Rule 7: Pure function for cross check and armed/unarmed state machine
-export function evaluateTickCrossPure(input: PureCrossCheckInput): PureCrossCheckOutput {
-  const { side, referenceLevel, prevState, newPrice, hasActiveEvent, currentRecrossCount } = input;
-  const isInside = side === 'HIGH' ? newPrice <= referenceLevel : newPrice >= referenceLevel;
-
-  if (prevState.armed && prevState.lastTickPrice !== null) {
-    const prevWasInside =
-      side === 'HIGH'
-        ? prevState.lastTickPrice <= referenceLevel
-        : prevState.lastTickPrice >= referenceLevel;
-    const nowBeyond =
-      side === 'HIGH' ? newPrice > referenceLevel : newPrice < referenceLevel;
-
-    if (prevWasInside && nowBeyond) {
-      return {
-        nextState: { armed: false, lastTickPrice: newPrice },
-        crossed: true,
-        action: hasActiveEvent ? 'INCREMENT_RECROSS' : 'CREATE_EVENT',
-        nextRecrossCount: hasActiveEvent ? currentRecrossCount + 1 : currentRecrossCount,
-      };
-    }
-  }
-
-  return {
-    nextState: {
-      armed: isInside ? true : prevState.armed,
-      lastTickPrice: newPrice,
-    },
-    crossed: false,
-    action: 'NONE',
-    nextRecrossCount: currentRecrossCount,
-  };
-}
-
 // Step 5.7 Part 0: Distance calculation (UNVERIFIED in PRD for exact sign/formula)
 // distance_abs = ABS(current_price - reference_level)
 // distance_pct = distance_abs / reference_level * 100
-export function computeEventDistancePure(
-  currentPrice: number,
-  referenceLevel: number
-): { distanceAbs: number; distancePct: number } {
-  const distanceAbs = Math.abs(currentPrice - referenceLevel);
-  const distancePct = referenceLevel > 0 ? (distanceAbs / referenceLevel) * 100 : 0;
-  return {
-    distanceAbs: Number(distanceAbs.toFixed(10)),
-    distancePct: Number(distancePct.toFixed(4)),
-  };
-}
-
 // Step 5.7 Rule 4 & Rule 7: Pure function for HTF close outcome classification
-export function classifyEventOutcomePure(
-  side: ReferenceSide,
-  referenceLevel: number,
-  closePrice: number
-): FinalEventOutcome {
-  if (closePrice === referenceLevel) {
-    return 'SAME_LEVEL';
-  }
-  if (side === 'HIGH') {
-    return closePrice > referenceLevel ? 'HIGH BREAK' : 'HIGH SWEEP';
-  }
-  return closePrice < referenceLevel ? 'LOW BREAK' : 'LOW SWEEP';
-}
-
 interface CachedReferenceCandle {
   instrumentId: string;
   timeframe: AllCandleTimeframe;
@@ -7369,7 +6008,7 @@ interface InMemoryActiveEvent {
   ask_depth_10_usd: string | null;
   is_liquidity_qualified: boolean;
   scanner_relevance_score: string;
-  source: 'MEXC' | 'BINANCE_FALLBACK' | 'TIINGO' | 'TWELVEDATA';
+  source: 'MEXC' | 'TIINGO' | 'TWELVEDATA';
   timeframe_health: 'HEALTHY' | 'DEGRADED' | 'STALE' | 'RECOVERING' | 'UNAVAILABLE';
   data_quality: 'FRESH' | 'STALE' | 'RECOVERING' | 'DISCONNECTED' | 'INVALID';
   // Internal tracking fields for throttling & calculations
@@ -7378,6 +6017,8 @@ interface InMemoryActiveEvent {
   _lastBroadcastDistancePct: string;
   _lastBroadcastDistanceAbs: string;
   _lastBroadcastRecrossCount: number;
+  _lastBroadcastBidDepth10Usd: string | null;
+  _lastBroadcastAskDepth10Usd: string | null;
   _lastBroadcastAtMs: number;
   _lastDbFlushAtMs: number;
   _dirtyForBroadcast: boolean;
@@ -7691,17 +6332,16 @@ function getKlineComponentForAnyTimeframe(tf: AllCandleTimeframe): string {
 }
 
 async function loadLatestLiquiditySnapshotsIntoCache(): Promise<void> {
+  const thresholdSettings = await readScannerThresholdSettings();
   const res = await pool.query<{
     instrument_id: string;
     mexc_symbol: string | null;
-    turnover_24h_usd: string;
+    turnover_24h_usd: string | null;
+    volume_24h_contracts: string;
     open_interest_usd: string | null;
     raw_hold_vol: string | null;
     bid_depth_10_usd: string | null;
     ask_depth_10_usd: string | null;
-    passes_default_safety: boolean;
-    passes_default_turnover: boolean;
-    passes_default_oi: boolean;
   }>(
     `
       WITH latest_run AS (
@@ -7712,29 +6352,40 @@ async function loadLatestLiquiditySnapshotsIntoCache(): Promise<void> {
         ls.instrument_id,
         i.mexc_symbol,
         ls.turnover_24h_usd::text AS turnover_24h_usd,
+        ls.volume_24h_contracts::text AS volume_24h_contracts,
         ls.open_interest_usd::text AS open_interest_usd,
         ls.raw_hold_vol::text AS raw_hold_vol,
         ls.bid_depth_10_usd::text AS bid_depth_10_usd,
-        ls.ask_depth_10_usd::text AS ask_depth_10_usd,
-        ls.passes_default_safety,
-        ls.passes_default_turnover,
-        ls.passes_default_oi
+        ls.ask_depth_10_usd::text AS ask_depth_10_usd
       FROM liquidity_snapshots ls
       JOIN latest_run lr ON ls.snapshot_time = lr.snapshot_time
-      LEFT JOIN instruments i ON i.instrument_id = ls.instrument_id
+      JOIN instruments i ON i.instrument_id = ls.instrument_id
+      WHERE i.status = 'ACTIVE'
+        AND i.is_public_api_available = TRUE
+        AND i.mexc_symbol IS NOT NULL
     `
   );
 
   for (const row of res.rows) {
-    const isQual = Boolean(
-      row.passes_default_safety && (row.passes_default_turnover || row.passes_default_oi)
-    );
+    const bidDepth10Usd = row.bid_depth_10_usd !== null ? Number(row.bid_depth_10_usd) : null;
+    const askDepth10Usd = row.ask_depth_10_usd !== null ? Number(row.ask_depth_10_usd) : null;
+    const liquidityAmountUsd = bidDepth10Usd !== null && askDepth10Usd !== null
+      ? bidDepth10Usd + askDepth10Usd
+      : null;
+    const turnover24hUsd = row.turnover_24h_usd !== null
+      ? Number(row.turnover_24h_usd)
+      : Number(row.volume_24h_contracts);
+    const isQual = qualifiesByScannerThresholds(thresholdSettings, {
+      liquidityAmountUsd,
+      openInterestUsd: row.open_interest_usd !== null ? Number(row.open_interest_usd) : null,
+      turnover24hUsd: Number.isFinite(turnover24hUsd) ? turnover24hUsd : null,
+    });
     latestLiquiditySnapshotsByInstrument.set(row.instrument_id, {
-      turnover24hUsd: Number(row.turnover_24h_usd),
+      turnover24hUsd,
       openInterestUsd: row.open_interest_usd !== null ? Number(row.open_interest_usd) : null,
       openInterestContracts: row.raw_hold_vol !== null ? Number(row.raw_hold_vol) : null,
-      bidDepth10Usd: row.bid_depth_10_usd !== null ? Number(row.bid_depth_10_usd) : null,
-      askDepth10Usd: row.ask_depth_10_usd !== null ? Number(row.ask_depth_10_usd) : null,
+      bidDepth10Usd,
+      askDepth10Usd,
       isLiquidityQualified: isQual,
     });
   }
@@ -7751,8 +6402,7 @@ async function syncKlineSubscriptionsFromLatestSnapshotOnBootstrap(): Promise<nu
       FROM liquidity_snapshots ls
       JOIN latest_run lr ON ls.snapshot_time = lr.snapshot_time
       JOIN instruments i ON i.instrument_id = ls.instrument_id
-      WHERE ls.passes_default_safety = TRUE
-        AND (ls.passes_default_turnover = TRUE OR ls.passes_default_oi = TRUE)
+      WHERE ${scannerThresholdQualificationSql('ls')}
         AND i.status = 'ACTIVE'
         AND i.is_public_api_available = TRUE
         AND i.mexc_symbol IS NOT NULL
@@ -7890,6 +6540,102 @@ async function refreshReferenceCandleCacheForPair(
   }
 }
 
+function getExpectedLatestCalendarCandleCloseMs(
+  nowMs: number,
+  timeframe: DerivedCalendarTimeframe
+): number {
+  const date = new Date(nowMs);
+  const year = date.getUTCFullYear();
+  const month = date.getUTCMonth();
+  switch (timeframe) {
+    case '3M':
+      return Date.UTC(year, Math.floor(month / 3) * 3, 1);
+    case '6M':
+      return Date.UTC(year, Math.floor(month / 6) * 6, 1);
+    case '1Y':
+      return Date.UTC(year, 0, 1);
+  }
+}
+
+async function refreshExpiredReferenceCandlesForScan(
+  candidate: BackfillCandidate,
+  nowMs: number
+): Promise<Map<AllCandleTimeframe, string>> {
+  const failures = new Map<AllCandleTimeframe, string>();
+  let monthlyReferenceRefreshed = false;
+
+  for (const timeframe of BACKFILL_TIMEFRAMES) {
+    const key = `${candidate.instrumentId}|${timeframe}`;
+    const expectedCloseMs = getExpectedLatestClosedCandleCloseMs(nowMs, timeframe);
+    const cached = referenceCandlesCache.get(key);
+    if (cached && cached.referenceCandleCloseTimeMs >= expectedCloseMs) {
+      noHistoryYetByInstrumentTimeframe.delete(key);
+      continue;
+    }
+    if (!cached && !shouldRecheckNoHistoryTimeframe(key, timeframe, nowMs)) {
+      continue;
+    }
+
+    const expectedOpenSec = getPreviousPeriodOpenTimeSec(
+      Math.floor(expectedCloseMs / 1000),
+      timeframe
+    );
+    const bars = await fetchMexcKlinePage(
+      candidate.mexcSymbol,
+      timeframe,
+      expectedOpenSec,
+      Math.floor(expectedCloseMs / 1000)
+    );
+    if (bars === null) {
+      failures.set(timeframe, lastMexcKlineError ?? `MEXC ${timeframe} candle fetch failed`);
+      continue;
+    }
+
+    const referenceBar = bars.find(
+      (bar) => bar.openTimeMs === expectedOpenSec * 1000 && bar.closeTimeMs === expectedCloseMs
+    );
+    if (!referenceBar) {
+      if (bars.length === 0) {
+        noHistoryYetByInstrumentTimeframe.set(key, {
+          lastCheckedAtMs: nowMs,
+          boundaryCheckedMs: expectedCloseMs,
+        });
+      }
+      continue;
+    }
+
+    try {
+      await upsertCandlesAndMarkReference(candidate.instrumentId, timeframe, [referenceBar]);
+      noHistoryYetByInstrumentTimeframe.delete(key);
+      if (timeframe === 'M') monthlyReferenceRefreshed = true;
+    } catch (err) {
+      failures.set(timeframe, err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  const staleDerivedTimeframes = DERIVED_CALENDAR_TIMEFRAMES.filter((timeframe) => {
+    const cached = referenceCandlesCache.get(`${candidate.instrumentId}|${timeframe}`);
+    return !cached || cached.referenceCandleCloseTimeMs < getExpectedLatestCalendarCandleCloseMs(nowMs, timeframe);
+  });
+  if (monthlyReferenceRefreshed || staleDerivedTimeframes.length > 0) {
+    const monthlyError = failures.get('M');
+    if (monthlyError) {
+      for (const timeframe of staleDerivedTimeframes) {
+        failures.set(timeframe, `Monthly reference refresh failed: ${monthlyError}`);
+      }
+    } else {
+      try {
+        await buildDerivedCalendarCandlesFromM(candidate.instrumentId);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        for (const timeframe of staleDerivedTimeframes) failures.set(timeframe, message);
+      }
+    }
+  }
+
+  return failures;
+}
+
 async function loadActiveEventsFromDbOnStartup(): Promise<void> {
   // Rule 1: After a restart: reload active_events into memory first; all symbols start UNARMED and arm on the first inside tick.
   crossDetectorStates.clear();
@@ -7926,7 +6672,7 @@ async function loadActiveEventsFromDbOnStartup(): Promise<void> {
     ask_depth_10_usd: string | null;
     is_liquidity_qualified: boolean;
     scanner_relevance_score: string;
-    source: 'MEXC' | 'BINANCE_FALLBACK' | 'TIINGO' | 'TWELVEDATA';
+    source: 'MEXC' | 'TIINGO' | 'TWELVEDATA';
     timeframe_health: 'HEALTHY' | 'DEGRADED' | 'STALE' | 'RECOVERING' | 'UNAVAILABLE';
     data_quality: 'FRESH' | 'STALE' | 'RECOVERING' | 'DISCONNECTED' | 'INVALID';
   }>(
@@ -8016,6 +6762,8 @@ async function loadActiveEventsFromDbOnStartup(): Promise<void> {
       _lastBroadcastDistancePct: row.distance_pct,
       _lastBroadcastDistanceAbs: row.distance_abs,
       _lastBroadcastRecrossCount: Number(row.recross_count),
+      _lastBroadcastBidDepth10Usd: row.bid_depth_10_usd,
+      _lastBroadcastAskDepth10Usd: row.ask_depth_10_usd,
       _lastBroadcastAtMs: nowMs,
       _lastDbFlushAtMs: nowMs,
       _dirtyForBroadcast: false,
@@ -8243,7 +6991,7 @@ async function createActiveEventAndBroadcast(params: {
       ask_depth_10_usd: string | null;
       is_liquidity_qualified: boolean;
       scanner_relevance_score: string;
-      source: 'MEXC' | 'BINANCE_FALLBACK' | 'TIINGO' | 'TWELVEDATA';
+      source: 'MEXC' | 'TIINGO' | 'TWELVEDATA';
       timeframe_health: 'HEALTHY' | 'DEGRADED' | 'STALE' | 'RECOVERING' | 'UNAVAILABLE';
       data_quality: 'FRESH' | 'STALE' | 'RECOVERING' | 'DISCONNECTED' | 'INVALID';
     }>(
@@ -8423,6 +7171,8 @@ async function createActiveEventAndBroadcast(params: {
       _lastBroadcastDistancePct: row.distance_pct,
       _lastBroadcastDistanceAbs: row.distance_abs,
       _lastBroadcastRecrossCount: 0,
+      _lastBroadcastBidDepth10Usd: row.bid_depth_10_usd,
+      _lastBroadcastAskDepth10Usd: row.ask_depth_10_usd,
       _lastBroadcastAtMs: nowMs,
       _lastDbFlushAtMs: nowMs,
       _dirtyForBroadcast: false,
@@ -9203,7 +7953,9 @@ function flushThrottledEventBroadcasts(): void {
       ev.distance_pct !== ev._lastBroadcastDistancePct ||
       ev.distance_abs !== ev._lastBroadcastDistanceAbs ||
       ev.recross_count !== ev._lastBroadcastRecrossCount ||
-      Number(ev.current_price) !== ev._lastBroadcastCurrentPriceNum;
+      Number(ev.current_price) !== ev._lastBroadcastCurrentPriceNum ||
+      ev.bid_depth_10_usd !== ev._lastBroadcastBidDepth10Usd ||
+      ev.ask_depth_10_usd !== ev._lastBroadcastAskDepth10Usd;
 
     ev._dirtyForBroadcast = false;
     if (!changedSinceLastBroadcast) {
@@ -9215,6 +7967,8 @@ function flushThrottledEventBroadcasts(): void {
     ev._lastBroadcastDistancePct = ev.distance_pct;
     ev._lastBroadcastDistanceAbs = ev.distance_abs;
     ev._lastBroadcastRecrossCount = ev.recross_count;
+    ev._lastBroadcastBidDepth10Usd = ev.bid_depth_10_usd;
+    ev._lastBroadcastAskDepth10Usd = ev.ask_depth_10_usd;
 
     broadcastScannerMessage('EVENT_UPDATED', {
       event_id: ev.event_id,
@@ -9222,10 +7976,14 @@ function flushThrottledEventBroadcasts(): void {
       symbol: ev.symbol,
       timeframe: ev.timeframe,
       reference_side: ev.reference_side,
+      lifecycle_state: ev.lifecycle_state,
       current_price: ev.current_price,
       distance_pct: ev.distance_pct,
       distance_abs: ev.distance_abs,
       recross_count: ev.recross_count,
+      bid_depth_10_usd: ev.bid_depth_10_usd,
+      ask_depth_10_usd: ev.ask_depth_10_usd,
+      is_liquidity_qualified: ev.is_liquidity_qualified,
       last_updated_at: ev.last_updated_at,
     });
     eventBroadcastCounters.updated += 1;
@@ -9540,8 +8298,6 @@ async function ensureMexcStartupHealthRowsAndMarkWsUnavailable(reason: string): 
             component,
             timeframe,
             health_state,
-            is_primary_active,
-            is_fallback_active,
             provider_session_id,
             last_usable_event_at,
             reconnect_count,
@@ -9552,8 +8308,6 @@ async function ensureMexcStartupHealthRowsAndMarkWsUnavailable(reason: string): 
             $2::varchar(32),
             $3::varchar(4),
             'UNAVAILABLE',
-            TRUE,
-            FALSE,
             NULL,
             NULL,
             0,
@@ -9569,8 +8323,6 @@ async function ensureMexcStartupHealthRowsAndMarkWsUnavailable(reason: string): 
             component,
             timeframe,
             health_state,
-            is_primary_active,
-            is_fallback_active,
             provider_session_id,
             last_usable_event_at,
             reconnect_count,
@@ -9681,10 +8433,6 @@ async function stopCollectorRuntime(reason: string, releaseAdvisoryLock: boolean
   if (mexcKlineReconnectTimeout) {
     clearTimeout(mexcKlineReconnectTimeout);
     mexcKlineReconnectTimeout = null;
-  }
-  if (failoverEvalInterval) {
-    clearInterval(failoverEvalInterval);
-    failoverEvalInterval = null;
   }
   mexcKlineCurrentSessionId = null;
   if (mexcKlineWs) {
@@ -9864,6 +8612,9 @@ async function acquireCollectorSingletonLock(): Promise<PoolClient | null> {
 }
 
 async function bootstrapCollector(): Promise<void> {
+  if (process.env.COLLECTOR_ENABLED !== 'true') {
+    return;
+  }
   if (collectorActive || collectorBootstrapping || collectorShuttingDown) {
     return;
   }
@@ -9879,7 +8630,6 @@ async function bootstrapCollector(): Promise<void> {
       'Collector starting up (awaiting singleton lock)'
     );
 
-    await loadPersistedPrimaryExchange();
 
     const client = await acquireCollectorSingletonLock();
     if (!client) {
@@ -9889,13 +8639,6 @@ async function bootstrapCollector(): Promise<void> {
     collectorLockClient = client;
     collectorActive = true;
     appendCollectorLog('COLLECTOR_START', 'Collector active and holding singleton lock.');
-    await resetFailoverStateMachineOnStartup();
-
-    if (!failoverEvalInterval) {
-      failoverEvalInterval = setInterval(() => {
-        void evaluateRealFailoverStateMachine();
-      }, 1000);
-    }
 
     let lockLostTriggered = false;
     const onLockClientLost = (reason: string) => {
@@ -9969,7 +8712,6 @@ async function bootstrapCollector(): Promise<void> {
     }
 
     await refreshActiveInstrumentsCache();
-    await syncBinanceLiveSource('COLLECTOR_BOOTSTRAP');
     if (activeInstrumentsByMexcSymbol.size === 0) {
       await runMexcContractDiscovery();
     } else {
@@ -10040,7 +8782,6 @@ async function bootstrapCollector(): Promise<void> {
 
     await writeLiquiditySnapshots();
     void runOverdueEventResolver();
-    void runUtcMonthBoundaryTest();
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Bootstrap error';
     appendCollectorLog('COLLECTOR_BOOTSTRAP_ERROR', `Bootstrap failed (${msg}).`, 'warn');
@@ -10076,6 +8817,378 @@ process.once('SIGHUP', () => {
 async function startServer() {
   const app = express();
   app.use(express.json());
+  let scannerScanInFlight = false;
+  let scannerScanProgress: { stage: 'contracts' | 'depth' | 'candles' | 'Min1 drill-down'; current: number; total: number; startedAtMs: number } | null = null;
+
+  if (process.env.DATABASE_URL) {
+    try {
+      await ensureScannerThresholdSettingsStorage();
+      scannerThresholdSettingsReady = true;
+    } catch (error) {
+      console.error('[Settings] Failed to initialize threshold storage:', error);
+    }
+  }
+
+  async function runScannerScan(thresholdSettings: ScannerThresholdSettings): Promise<{
+    scanned: number;
+    qualifyingCount: number;
+    eventsFound: number;
+    failed: number;
+    failures: Array<{ instrumentId: string; symbol: string; timeframe: AllCandleTimeframe; error: string }>;
+    pairs: Array<Record<string, unknown>>;
+    events: Array<Record<string, unknown>>;
+  }> {
+    const runId = scannerRunCounter;
+    const runStartedAtMs = Date.now();
+    const runStartedAt = new Date(runStartedAtMs).toISOString();
+    let runStatus: 'ok' | 'error' = 'error';
+    const pairs: Array<Record<string, unknown>> = [];
+    const events: Array<Record<string, unknown>> = [];
+    const failures: Array<{ instrumentId: string; symbol: string; timeframe: AllCandleTimeframe; error: string }> = [];
+    console.log(`[Scanner] Start runId=${runId} ts=${runStartedAt}`);
+    scannerScanProgress = { stage: 'contracts', current: 0, total: 0, startedAtMs: runStartedAtMs };
+    try {
+    const contractResponse = await fetch(MEXC_CONTRACT_DETAIL_URL, { headers:{Accept:'application/json'}, signal:AbortSignal.timeout(20000) });
+    if (!contractResponse.ok) throw new Error(`MEXC contract/detail returned HTTP ${contractResponse.status}`);
+    const contractPayload = await contractResponse.json() as { data?: MexcContractDetail[] | MexcContractDetail };
+    const rawContracts = Array.isArray(contractPayload.data) ? contractPayload.data : contractPayload.data ? [contractPayload.data] : [];
+    // Fail closed on malformed/missing classification fields.
+    const contracts = rawContracts.filter((x) => x && typeof x === 'object' && x.typeLabel === 0 && Array.isArray(x.tagIdList) && !x.tagIdList.includes(12));
+    console.log(`[Scanner] Contracts excluded=${rawContracts.length-contracts.length} eligible=${contracts.length}`);
+    scannerScanProgress = { ...scannerScanProgress!, current: rawContracts.length, total: rawContracts.length };
+    const tickerResponse = await fetch(MEXC_CONTRACT_TICKER_URL, { headers:{Accept:'application/json'}, signal:AbortSignal.timeout(15000) });
+    if (!tickerResponse.ok) throw new Error(`MEXC contract/ticker returned HTTP ${tickerResponse.status}`);
+    const tickerPayload = await tickerResponse.json() as { data?: MexcTickerItem[] | MexcTickerItem };
+    const tickers = Array.isArray(tickerPayload.data) ? tickerPayload.data : tickerPayload.data ? [tickerPayload.data] : [];
+    const tickerMap = new Map(tickers.filter((x) => typeof x.symbol === 'string').map((x) => [x.symbol!.trim(),x]));
+    const candidates = contracts.map((c) => {
+      const symbol = typeof c.symbol === 'string' ? c.symbol.trim() : '';
+      const size = Number(c.contractSize);
+      return { instrumentId:`CRYPTO:${symbol}_PERP`, displaySymbol:symbol.replace(/_/g,''), mexcSymbol:symbol,
+        contractSize:Number.isFinite(size)?size:null, contract:c, ticker:tickerMap.get(symbol) };
+    }).filter((x) => x.mexcSymbol && x.contract.state === 0 && x.contract.apiAllowed !== false && x.ticker);
+    const excludedCount=rawContracts.length-contracts.length;
+    const oiTurnover = candidates.flatMap((x) => {
+      const price=Number(x.ticker!.lastPrice), turnover=Number(x.ticker!.amount24), hold=Number(x.ticker!.holdVol);
+      const oi=x.contractSize!==null && Number.isFinite(price)&&Number.isFinite(hold)?hold*x.contractSize*price:NaN;
+      return Number.isFinite(turnover)&&turnover >= (thresholdSettings.turnoverThreshold??100000)&&Number.isFinite(oi)&&oi >= (thresholdSettings.oiThreshold??100000)
+        ? [{instrumentId:x.instrumentId,displaySymbol:x.displaySymbol,mexcSymbol:x.mexcSymbol,contractSize:x.contractSize,turnover,openInterest:oi}]:[];
+    });
+    console.log(`[Scanner] After OI/Turnover excluded=${excludedCount} qualified=${oiTurnover.length}`);
+    type ScanLiquidityStatus='qualified'|'below_threshold'|'fetch_failed'|'not_checked';
+    const statuses=new Map<string,ScanLiquidityStatus>();
+    const books=new Map<string,{bids:Array<[number,number]>;asks:Array<[number,number]>}>();
+    const now=Date.now();
+    const uncached:typeof oiTurnover=[];
+    for(const c of oiTurnover){const hit=scannerDepthCache.get(c.mexcSymbol);if(hit&&hit.expiresAtMs>now)books.set(c.mexcSymbol,hit);else{scannerDepthCache.delete(c.mexcSymbol);uncached.push(c);}}
+    const liquidityMin=thresholdSettings.liquidityThreshold??100000;
+    const score=(c:typeof oiTurnover[number],b:{bids:Array<[number,number]>;asks:Array<[number,number]>})=>{
+      const usd=(a:Array<[number,number]>)=>a.slice(0,10).reduce((n,[p,v])=>n+p*v*(c.contractSize??0),0);
+      statuses.set(c.mexcSymbol,usd(b.bids)+usd(b.asks)>=liquidityMin?'qualified':'below_threshold');
+    };
+    for(const c of oiTurnover){const b=books.get(c.mexcSymbol);if(b)score(c,b);}
+    scannerScanProgress={...scannerScanProgress!,stage:'depth',current:books.size,total:oiTurnover.length};
+    const cutoff=Date.now()+60000;let lastStart=0;
+    for(const [i,c] of uncached.entries()){
+      const wait=Math.max(0,250-(Date.now()-lastStart));if(Date.now()+wait>=cutoff){for(const x of uncached.slice(i))statuses.set(x.mexcSymbol,'not_checked');break;}
+      if(wait)await new Promise(r=>setTimeout(r,wait));if(Date.now()>=cutoff){for(const x of uncached.slice(i))statuses.set(x.mexcSymbol,'not_checked');break;}
+      lastStart=Date.now();try{
+        const res=await fetch(`${MEXC_CONTRACT_DEPTH_BASE_URL}/${encodeURIComponent(c.mexcSymbol)}?limit=${DEPTH_BOOK_LEVELS}`,{headers:{Accept:'application/json'},signal:AbortSignal.timeout(10000)});
+        if(!res.ok)throw new Error(`HTTP ${res.status}`);
+        const payload=await res.json() as {data?:{bids?:Array<[number|string,number|string]>;asks?:Array<[number|string,number|string]>}};
+        if(!Array.isArray(payload.data?.bids)||!Array.isArray(payload.data?.asks))throw new Error('Invalid depth structure');
+        const b={bids:payload.data.bids.map(([p,v])=>[Number(p),Number(v)] as [number,number]),asks:payload.data.asks.map(([p,v])=>[Number(p),Number(v)] as [number,number])};
+        if(!b.bids.length||!b.asks.length||[...b.bids,...b.asks].some(([p,v])=>!Number.isFinite(p)||!Number.isFinite(v)))throw new Error('Invalid depth values');
+        scannerDepthCache.set(c.mexcSymbol,{...b,expiresAtMs:Date.now()+180000});books.set(c.mexcSymbol,b);score(c,b);
+      }catch{statuses.set(c.mexcSymbol,'fetch_failed');}
+      scannerScanProgress={...scannerScanProgress!,current:Math.min(oiTurnover.length,books.size+statuses.size)};
+    }
+    for(const c of oiTurnover)if(!statuses.has(c.mexcSymbol))statuses.set(c.mexcSymbol,'not_checked');
+    const counts={qualified:0,not_checked:0,below_threshold:0,failed:0};for(const v of statuses.values())counts[v==='fetch_failed'?'failed':v]++;
+    console.log(`[Scanner] After Liquidity qualified=${counts.qualified} not_checked=${counts.not_checked} below_threshold=${counts.below_threshold} failed=${counts.failed}`);
+    const scanCandidates=oiTurnover.map(({turnover:_t,openInterest:_o,...m})=>({...m,liquidityStatus:statuses.get(m.mexcSymbol)!}));
+    const trackedInstruments=scanCandidates.filter(x=>x.liquidityStatus==='qualified');
+    const instrumentIds=trackedInstruments.map(x=>x.instrumentId);
+    const referenceReadStartedAtMs = Date.now();
+    await loadAllReferenceCandlesIntoCache();
+    const referenceRefreshFailures = new Map<string, string>();
+    const referenceRefreshNowMs = Date.now();
+    scannerScanProgress = { ...scannerScanProgress!, stage: 'candles', current: 0, total: trackedInstruments.length };
+    for (const [index, meta] of trackedInstruments.entries()) {
+      const candidate: BackfillCandidate = {
+        instrumentId: meta.instrumentId,
+        mexcSymbol: meta.mexcSymbol,
+      };
+      const pairFailures = await refreshExpiredReferenceCandlesForScan(candidate, referenceRefreshNowMs);
+      for (const [timeframe, message] of pairFailures) {
+        referenceRefreshFailures.set(`${meta.instrumentId}|${timeframe}`, message);
+      }
+      scannerScanProgress = { ...scannerScanProgress!, current: index + 1 };
+    }
+    console.log(`[Scanner] Reference cache read ms=${Date.now() - referenceReadStartedAtMs}`);
+
+    const eventsReadStartedAtMs = Date.now();
+    const recordedEvents = instrumentIds.length === 0
+      ? { rows: [] as Array<{
+          event_id: string;
+          instrument_id: string;
+          symbol: string;
+          timeframe: AllCandleTimeframe;
+          reference_side: ReferenceSide;
+          reference_candle_open_time: Date;
+          reference_level: string;
+          current_price: string | null;
+          event_type: string | null;
+          final_outcome: string | null;
+          lifecycle_state: string | null;
+          detected_at: Date;
+          resolved_at: Date | null;
+        }> }
+      : await pool.query<{
+          event_id: string;
+          instrument_id: string;
+          symbol: string;
+          timeframe: AllCandleTimeframe;
+          reference_side: ReferenceSide;
+          reference_candle_open_time: Date;
+          reference_level: string;
+          current_price: string | null;
+          event_type: string | null;
+          final_outcome: string | null;
+          lifecycle_state: string | null;
+          detected_at: Date;
+          resolved_at: Date | null;
+        }>(
+          `
+            SELECT DISTINCT ON (instrument_id, timeframe)
+              event_id, instrument_id, symbol, timeframe, reference_side,
+              reference_candle_open_time, reference_level, current_price,
+              event_type, final_outcome, lifecycle_state, detected_at, resolved_at
+            FROM (
+              SELECT
+                ae.event_id, ae.instrument_id, i.display_symbol AS symbol,
+                ae.timeframe, ae.reference_side, ae.reference_candle_open_time,
+                ae.reference_level::text AS reference_level,
+                ae.current_price::text AS current_price, ae.event_type,
+                ae.final_outcome, ae.lifecycle_state, ae.detected_at, ae.resolved_at
+              FROM active_events ae
+              JOIN instruments i ON i.instrument_id = ae.instrument_id
+              WHERE ae.instrument_id = ANY($1::varchar[])
+
+              UNION ALL
+
+              SELECT
+                h.event_id, h.instrument_id, i.display_symbol AS symbol,
+                h.timeframe, h.reference_side, h.reference_candle_open_time,
+                h.reference_level::text AS reference_level,
+                COALESCE(h.close_price, h.trigger_price)::text AS current_price,
+                h.event_type, h.final_outcome, NULL::varchar AS lifecycle_state,
+                h.detected_at, h.resolved_at
+              FROM event_history h
+              JOIN instruments i ON i.instrument_id = h.instrument_id
+              WHERE h.instrument_id = ANY($1::varchar[])
+            ) recorded
+            ORDER BY instrument_id, timeframe, detected_at DESC, event_id DESC
+          `,
+          [instrumentIds]
+        );
+    console.log(`[Scanner] Events read ms=${Date.now() - eventsReadStartedAtMs}`);
+
+    const recordedPairKeys = new Set(
+      recordedEvents.rows.map((event) => `${event.instrument_id}|${event.timeframe}`)
+    );
+    const unrecordedPairWindows: Array<{
+      instrumentId: string;
+      mexcSymbol: string;
+      timeframe: AllCandleTimeframe;
+      referenceCloseTime: Date;
+      referenceHigh: number;
+      referenceLow: number;
+    }> = [];
+    for (const meta of trackedInstruments) {
+      for (const timeframe of ALL_CANDLE_TIMEFRAMES) {
+        const pairKey = `${meta.instrumentId}|${timeframe}`;
+        if (recordedPairKeys.has(pairKey)) continue;
+
+        const reference = referenceCandlesCache.get(pairKey);
+        if (!reference) continue;
+
+        const referenceCloseTimeMs = reference.referenceCandleCloseTimeMs;
+        if (!Number.isFinite(referenceCloseTimeMs)) continue;
+        unrecordedPairWindows.push({
+          instrumentId: meta.instrumentId,
+          mexcSymbol: meta.mexcSymbol,
+          timeframe,
+          referenceCloseTime: new Date(referenceCloseTimeMs),
+          referenceHigh: reference.referenceHigh,
+          referenceLow: reference.referenceLow,
+        });
+      }
+    }
+
+    const barsReadStartedAtMs = Date.now();
+    const ageScanAtMs = Date.now();
+    const agePairsByInstrument = new Map<string, typeof unrecordedPairWindows>();
+    for (const pair of unrecordedPairWindows) {
+      const instrumentPairs = agePairsByInstrument.get(pair.instrumentId) ?? [];
+      instrumentPairs.push(pair);
+      agePairsByInstrument.set(pair.instrumentId, instrumentPairs);
+    }
+    const ageInstrumentGroups = Array.from(agePairsByInstrument.values());
+    scannerScanProgress = { ...scannerScanProgress!, stage: 'Min1 drill-down', current: 0, total: ageInstrumentGroups.length };
+    const firstCrossingBars = (await Promise.all(ageInstrumentGroups.map(async (instrumentPairs, index) => {
+      const rows = await Promise.all(instrumentPairs.map(async (pair) => {
+        const firstCross = await findFirstMin1CrossAge(
+          pair.mexcSymbol,
+          pair.timeframe,
+          pair.referenceCloseTime.getTime(),
+          pair.referenceHigh,
+          pair.referenceLow,
+          ageScanAtMs
+        );
+        return {
+          instrument_id: pair.instrumentId,
+          timeframe: pair.timeframe,
+          first_high_bar_open_time: firstCross.high === null ? null : new Date(firstCross.high),
+          first_high_bar_close_time: null,
+          first_low_bar_open_time: firstCross.low === null ? null : new Date(firstCross.low),
+          first_low_bar_close_time: null,
+        };
+      }));
+      scannerScanProgress = { ...scannerScanProgress!, current: index + 1 };
+      return rows;
+    }))).flat();
+    const pairsWithCrossingBars = firstCrossingBars.filter((row) =>
+      row.first_high_bar_open_time !== null || row.first_low_bar_open_time !== null
+    ).length;
+    console.log(`[Scanner] MEXC Min1 Age drill-down rows=${firstCrossingBars.length} pairs=${pairsWithCrossingBars}`);
+    console.log(`[Scanner] Bars read ms=${Date.now() - barsReadStartedAtMs}`);
+
+    const recordedByPair = new Map<string, (typeof recordedEvents.rows)[number]>();
+    for (const event of recordedEvents.rows) {
+      recordedByPair.set(`${event.instrument_id}|${event.timeframe}`, event);
+    }
+    const barsByPair = new Map<string, (typeof firstCrossingBars)[number]>();
+    for (const row of firstCrossingBars) {
+      barsByPair.set(`${row.instrument_id}|${row.timeframe}`, row);
+    }
+
+    for (const meta of trackedInstruments) {
+      for (const timeframe of ALL_CANDLE_TIMEFRAMES) {
+        const pairKey = `${meta.instrumentId}|${timeframe}`;
+        const refreshFailure = referenceRefreshFailures.get(pairKey);
+        if (refreshFailure) {
+          failures.push({
+            instrumentId: meta.instrumentId,
+            symbol: meta.displaySymbol,
+            timeframe,
+            error: refreshFailure,
+          });
+          pairs.push({
+            instrumentId: meta.instrumentId,
+            symbol: meta.displaySymbol,
+            timeframe,
+            scanned: 0,
+            eventsFound: 0,
+            failed: 1,
+            error: refreshFailure,
+          });
+          continue;
+        }
+        try {
+          const reference = referenceCandlesCache.get(pairKey);
+          if (!reference) continue;
+
+          const pairEvents: Array<Record<string, unknown>> = [];
+          const recorded = recordedByPair.get(pairKey);
+          if (recorded) {
+            pairEvents.push({
+              eventId: recorded.event_id,
+              instrumentId: recorded.instrument_id,
+              symbol: recorded.symbol,
+              timeframe: recorded.timeframe,
+              referenceType: recorded.reference_side,
+              referenceLevel: Number(recorded.reference_level),
+              referenceCandleOpenTime: new Date(recorded.reference_candle_open_time).toISOString(),
+              currentPrice: recorded.current_price === null ? null : Number(recorded.current_price),
+              eventType: recorded.event_type,
+              finalOutcome: recorded.final_outcome,
+              lifecycleState: recorded.lifecycle_state,
+              age: new Date(recorded.detected_at).toISOString(),
+              ageApproximate: false,
+            });
+          } else {
+            const firstCrossing = barsByPair.get(pairKey);
+            const firstHighBarOpenTime = firstCrossing?.first_high_bar_open_time ?? null;
+            const firstLowBarOpenTime = firstCrossing?.first_low_bar_open_time ?? null;
+
+            for (const [side, bar, level] of [
+              ['HIGH', firstHighBarOpenTime, reference.referenceHigh],
+              ['LOW', firstLowBarOpenTime, reference.referenceLow],
+            ] as const) {
+              if (!bar) continue;
+              pairEvents.push({
+                instrumentId: meta.instrumentId,
+                symbol: meta.displaySymbol,
+                timeframe,
+                referenceType: side,
+                referenceLevel: level,
+                referenceCandleOpenTime: reference.referenceCandleOpenTimeIso,
+                currentPrice: null,
+                age: new Date(bar).toISOString(),
+                ageApproximate: false,
+              });
+            }
+
+          }
+
+          events.push(...pairEvents);
+          pairs.push({
+            instrumentId: meta.instrumentId,
+            symbol: meta.displaySymbol,
+            timeframe,
+            liquidityStatus: meta.liquidityStatus,
+            scanned: 1,
+            eventsFound: pairEvents.length,
+            failed: 0,
+          });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          failures.push({
+            instrumentId: meta.instrumentId,
+            symbol: meta.displaySymbol,
+            timeframe,
+            error: message,
+          });
+          pairs.push({
+            instrumentId: meta.instrumentId,
+            symbol: meta.displaySymbol,
+            timeframe,
+            scanned: 0,
+            eventsFound: 0,
+            failed: 1,
+            error: message,
+          });
+        }
+      }
+    }
+
+    for (const meta of scanCandidates.filter(x=>x.liquidityStatus!=='qualified')) pairs.push({instrumentId:meta.instrumentId,symbol:meta.displaySymbol,liquidityStatus:meta.liquidityStatus,scanned:0,eventsFound:0,failed:0});
+    const result = {
+      scanned: pairs.reduce((total, pair) => total + Number(pair.scanned ?? 0), 0),
+      qualifyingCount: counts.qualified,
+      eventsFound: events.length,
+      failed: failures.length,
+      failures,
+      pairs,
+      events,
+    };
+    runStatus = 'ok';
+    return result;
+    } finally {
+      console.log(`[Scanner] Done runId=${runId} ts=${new Date().toISOString()} total=${Date.now() - runStartedAtMs} scanned=${pairs.reduce((total, pair) => total + Number(pair.scanned ?? 0), 0)} events=${events.length} failed=${failures.length} status=${runStatus}`);
+    }
+  }
 
   // Health endpoint (PRD Section 33 & 39)
   app.get('/api/v1/health', async (_req, res) => {
@@ -10101,42 +9214,61 @@ async function startServer() {
     try {
       const [eventsResult, providersResult, dataQualityResult] = await Promise.all([
         pool.query(`
-          SELECT
-            active_events.event_id,
-            active_events.instrument_id,
-            instruments.display_symbol AS symbol,
-            active_events.market_type,
-            active_events.timeframe,
-            active_events.reference_side,
-            active_events.reference_candle_open_time,
-            active_events.reference_level,
-            active_events.reference_high,
-            active_events.reference_low,
-            active_events.forming_candle_open_time,
-            active_events.trigger_price,
-            active_events.current_price,
-            active_events.distance_pct,
-            active_events.distance_abs,
-            active_events.event_type,
-            active_events.lifecycle_state,
-            active_events.final_outcome,
-            active_events.recross_count,
-            active_events.detected_at,
-            active_events.last_updated_at,
-            active_events.resolved_at,
-            active_events.turnover_24h_usd,
-            active_events.open_interest_usd,
-            active_events.open_interest_contracts,
-            active_events.bid_depth_10_usd,
-            active_events.ask_depth_10_usd,
-            active_events.is_liquidity_qualified,
-            active_events.scanner_relevance_score,
-            active_events.source,
-            active_events.timeframe_health,
-            active_events.data_quality
-          FROM active_events
-          JOIN instruments ON instruments.instrument_id = active_events.instrument_id
-          ORDER BY active_events.scanner_relevance_score DESC, active_events.detected_at DESC
+          SELECT * FROM (
+            SELECT
+              ae.event_id, ae.instrument_id, i.display_symbol AS symbol,
+              ae.market_type, ae.timeframe, ae.reference_side,
+              ae.reference_candle_open_time, ae.reference_level,
+              ae.reference_high, ae.reference_low, ae.forming_candle_open_time,
+              ae.trigger_price, ae.current_price, ae.distance_pct, ae.distance_abs,
+              ae.event_type, ae.lifecycle_state, ae.final_outcome, ae.recross_count,
+              ae.detected_at, ae.last_updated_at, ae.resolved_at,
+              ae.turnover_24h_usd, ae.open_interest_usd, ae.open_interest_contracts,
+              ae.bid_depth_10_usd, ae.ask_depth_10_usd, ae.is_liquidity_qualified,
+              ae.scanner_relevance_score, ae.source, ae.timeframe_health,
+              ae.data_quality,
+              history.event_type AS latest_event_outcome,
+              history.resolved_at AS latest_event_resolved_at
+            FROM active_events ae
+            JOIN instruments i ON i.instrument_id = ae.instrument_id
+            LEFT JOIN LATERAL (
+              SELECT event_type, resolved_at FROM event_history
+              WHERE instrument_id = ae.instrument_id AND timeframe = ae.timeframe
+              ORDER BY resolved_at DESC NULLS LAST, detected_at DESC LIMIT 1
+            ) history ON TRUE
+
+            UNION ALL
+
+            SELECT
+              h.event_id, h.instrument_id, i.display_symbol AS symbol,
+              h.market_type, h.timeframe, h.reference_side,
+              h.reference_candle_open_time, h.reference_level,
+              h.reference_high, h.reference_low, h.event_candle_open_time AS forming_candle_open_time,
+              h.trigger_price, COALESCE(h.close_price, h.trigger_price) AS current_price,
+              h.final_distance_pct AS distance_pct, h.final_distance_abs AS distance_abs,
+              h.event_type, NULL::varchar AS lifecycle_state, h.final_outcome, h.recross_count,
+              h.detected_at, h.resolved_at AS last_updated_at, h.resolved_at,
+              h.turnover_24h_usd_at_event AS turnover_24h_usd,
+              h.open_interest_usd_at_event AS open_interest_usd,
+              h.open_interest_contracts_at_event AS open_interest_contracts,
+              h.bid_depth_10_usd_at_event AS bid_depth_10_usd,
+              h.ask_depth_10_usd_at_event AS ask_depth_10_usd,
+              h.qualified_at_detection AS is_liquidity_qualified,
+              0::numeric AS scanner_relevance_score, h.source,
+              'HEALTHY'::varchar AS timeframe_health, h.data_quality_at_event AS data_quality,
+              h.event_type AS latest_event_outcome, h.resolved_at AS latest_event_resolved_at
+            FROM (
+              SELECT DISTINCT ON (instrument_id, timeframe) *
+              FROM event_history
+              ORDER BY instrument_id, timeframe, resolved_at DESC NULLS LAST, detected_at DESC
+            ) h
+            JOIN instruments i ON i.instrument_id = h.instrument_id
+            WHERE NOT EXISTS (
+              SELECT 1 FROM active_events ae
+              WHERE ae.instrument_id = h.instrument_id AND ae.timeframe = h.timeframe
+            )
+          ) scanner_events
+          ORDER BY scanner_relevance_score DESC, detected_at DESC
         `),
         pool.query(`
           SELECT DISTINCT ON (provider, component)
@@ -10145,8 +9277,6 @@ async function startServer() {
             component,
             timeframe,
             health_state,
-            is_primary_active,
-            is_fallback_active,
             provider_session_id,
             last_usable_event_at,
             reconnect_count,
@@ -10205,6 +9335,155 @@ async function startServer() {
   // Initial scanner state endpoint (PRD Sections 17.6, 19.3, 39)
   app.get('/api/v1/scanner/state', async (_req, res) => {
     await sendAuthoritativeScannerState(res);
+  });
+
+  app.get('/api/v1/scanner/thresholds', async (_req, res) => {
+    if (!scannerThresholdSettingsReady) {
+      return res.status(503).json({ error: 'Threshold settings storage is unavailable.' });
+    }
+    try {
+      const result = await pool.query<{
+        liquidity_threshold: string | null;
+        oi_threshold: string | null;
+        turnover_threshold: string | null;
+      }>(`
+        SELECT liquidity_threshold::text, oi_threshold::text, turnover_threshold::text
+        FROM scanner_settings
+        WHERE setting_id = 1
+      `);
+      const row = result.rows[0];
+      if (!row) return res.status(503).json({ error: 'Threshold settings row is unavailable.' });
+      return res.json({
+        liquidityThreshold: row.liquidity_threshold === null ? null : Number(row.liquidity_threshold),
+        oiThreshold: row.oi_threshold === null ? null : Number(row.oi_threshold),
+        turnoverThreshold: row.turnover_threshold === null ? null : Number(row.turnover_threshold),
+      });
+    } catch (error) {
+      console.error('[Settings] Threshold settings read failed:', error);
+      return res.status(503).json({ error: 'Threshold settings could not be read.' });
+    }
+  });
+
+  app.put('/api/v1/scanner/thresholds', async (req, res) => {
+    if (!scannerThresholdSettingsReady) {
+      return res.status(503).json({ error: 'Threshold settings storage is unavailable.' });
+    }
+    const body = req.body as Record<string, unknown> | null;
+    const fieldNames = ['liquidityThreshold', 'oiThreshold', 'turnoverThreshold'] as const;
+    if (
+      !body || typeof body !== 'object' || Array.isArray(body) ||
+      Object.keys(body).length !== fieldNames.length ||
+      !fieldNames.every((field) => Object.prototype.hasOwnProperty.call(body, field))
+    ) {
+      return res.status(400).json({ error: 'Provide exactly liquidityThreshold, oiThreshold, and turnoverThreshold.' });
+    }
+
+    const values = fieldNames.map((field) => parseThresholdSetting(body[field]));
+    if (values.some((entry) => !entry.valid)) {
+      return res.status(400).json({ error: 'Each threshold must be blank, null, or a positive finite number.' });
+    }
+
+    try {
+      const result = await pool.query<{
+        liquidity_threshold: string | null;
+        oi_threshold: string | null;
+        turnover_threshold: string | null;
+      }>(`
+        INSERT INTO scanner_settings (
+          setting_id, liquidity_threshold, oi_threshold, turnover_threshold
+        ) VALUES (1, $1, $2, $3)
+        ON CONFLICT (setting_id) DO UPDATE SET
+          liquidity_threshold = EXCLUDED.liquidity_threshold,
+          oi_threshold = EXCLUDED.oi_threshold,
+          turnover_threshold = EXCLUDED.turnover_threshold,
+          updated_at = NOW()
+        RETURNING liquidity_threshold::text, oi_threshold::text, turnover_threshold::text
+      `, values.map((entry) => entry.value));
+      const row = result.rows[0];
+      return res.json({
+        liquidityThreshold: row.liquidity_threshold === null ? null : Number(row.liquidity_threshold),
+        oiThreshold: row.oi_threshold === null ? null : Number(row.oi_threshold),
+        turnoverThreshold: row.turnover_threshold === null ? null : Number(row.turnover_threshold),
+      });
+    } catch (error) {
+      console.error('[Settings] Threshold settings write failed:', error);
+      return res.status(503).json({ error: 'Threshold settings could not be saved.' });
+    }
+  });
+
+  app.get('/api/v1/scanner/progress', (_req, res) => {
+    if (!scannerScanProgress) return res.json({ scanning: false });
+    return res.json({
+      scanning: true,
+      ...scannerScanProgress,
+      elapsedMs: Date.now() - scannerScanProgress.startedAtMs,
+    });
+  });
+
+  app.post('/api/v1/scanner/scan', async (_req, res) => {
+    if (scannerScanInFlight) {
+      console.log(`[Scanner] Rejected ts=${new Date().toISOString()} reason=409 scan-in-progress`);
+      return res.status(409).json({ error: 'A scan is already running.' });
+    }
+
+    if (!scannerThresholdSettingsReady) {
+      return res.status(503).json({ error: 'Threshold settings storage is unavailable.' });
+    }
+
+    let thresholdSettings: ScannerThresholdSettings;
+    try {
+      thresholdSettings = await readScannerThresholdSettings();
+    } catch (error) {
+      console.error('[Scanner] Threshold settings read failed:', error);
+      return res.status(503).json({ error: 'Threshold settings could not be read.' });
+    }
+    scannerScanInFlight = true;
+    scannerRunCounter += 1;
+    try {
+      const scanStartedAtMs = Date.now();
+      const requestMetrics: ScannerMexcRequestMetrics = {
+        totalRequests: 0,
+        byInterval: { Min1: 0, Min60: 0, Hour4: 0, Day1: 0, Week1: 0, Month1: 0 },
+      };
+      const result = await scannerMexcRequestMetricsContext.run(requestMetrics, () => runScannerScan(thresholdSettings));
+      const elapsedSeconds = Number(((Date.now() - scanStartedAtMs) / 1000).toFixed(3));
+      const mexcRestScan = {
+        ...requestMetrics.byInterval,
+        totalRequests: requestMetrics.totalRequests,
+        elapsedSeconds,
+        target120s: elapsedSeconds <= 120 ? 'YES' : 'NO',
+      };
+      console.log(`[Scanner] Cold scan: Min1=${mexcRestScan.Min1} Min60=${mexcRestScan.Min60} Hour4=${mexcRestScan.Hour4} Day1=${mexcRestScan.Day1} Week1=${mexcRestScan.Week1} Month1=${mexcRestScan.Month1} total_requests=${mexcRestScan.totalRequests} elapsed_seconds=${mexcRestScan.elapsedSeconds} target_120s=${mexcRestScan.target120s}`);
+      const scanResult = { ...result, mexcRestScan };
+      const totalPairs = result.scanned + result.failed;
+      if (totalPairs > 0 && result.failed === totalPairs) {
+        return res.status(503).json({ ...scanResult, error: 'All instrument/timeframe pairs failed to scan.' });
+      }
+      return res.json(scanResult);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const trackedInstruments = Array.from(trackedKlineSymbols)
+        .map((symbol) => activeInstrumentsByMexcSymbol.get(symbol))
+        .filter((meta): meta is ActiveInstrumentMeta => Boolean(meta));
+      const failures = trackedInstruments.flatMap((meta) => ALL_CANDLE_TIMEFRAMES.map((timeframe) => ({
+        instrumentId: meta.instrumentId,
+        symbol: meta.displaySymbol,
+        timeframe,
+        error: message,
+      })));
+      return res.status(503).json({
+        scanned: 0,
+        eventsFound: 0,
+        failed: failures.length,
+        failures,
+        pairs: failures.map((failure) => ({ ...failure, scanned: 0, eventsFound: 0, failed: 1 })),
+        events: [],
+        error: 'Scan could not read the stored scanner data.',
+      });
+    } finally {
+      scannerScanInFlight = false;
+      scannerScanProgress = null;
+    }
   });
 
   // Reconciliation / manual refresh endpoint (PRD Sections 17.6, 22.3, 39)
@@ -10276,179 +9555,6 @@ async function startServer() {
     await sendAuthoritativeScannerState(res, { reconcile: reconcileStatus });
   });
 
-  // Manual Primary Exchange Switch (PRD 14, Decisions 5.9.1/5.9.2b)
-  app.post('/api/v1/scanner/primary-exchange', async (req, res) => {
-    // Auth hook point: Step 5.9.2b deferral (docs/DECISIONS.md: auth on primary-exchange deferred)
-    const isAuthorized = ((_r: express.Request) => true)(req);
-    if (!isAuthorized) {
-      return res.status(401).json({ error: 'Unauthorized' });
-    }
-
-    const { primary, confirm } = req.body || {};
-
-    if (confirm !== true) {
-      return res.status(400).json({
-        error: 'Invalid request: "confirm" must be true.',
-      });
-    }
-
-    if (primary !== 'MEXC' && primary !== 'BINANCE') {
-      return res.status(400).json({
-        error: 'Invalid primary exchange. Must be "MEXC" or "BINANCE".',
-      });
-    }
-
-    if (failoverState !== 'PRIMARY_OK') {
-      return res.status(409).json({
-        error: `Cannot switch primary exchange while failover state is ${failoverState}. Must be PRIMARY_OK.`,
-      });
-    }
-
-    if (isGapReconcileInProgress) {
-      return res.status(409).json({
-        error: 'Cannot switch primary exchange while a gap reconciliation run is in progress.',
-      });
-    }
-
-    const previousPrimary = currentPrimaryExchange;
-    if (primary === previousPrimary) {
-      return res.json({
-        primary,
-        previous: previousPrimary,
-        testOnly: true,
-      });
-    }
-
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-
-      // 1. Persist to scanner_settings
-      await client.query(
-        `UPDATE scanner_settings SET primary_exchange = $1, updated_at = NOW() WHERE setting_id = 1;`,
-        [primary]
-      );
-
-      // 2. Reset gap retry counters (repair_attempt_count to 0, UNRECOVERABLE to OPEN)
-      await client.query(
-        `
-          UPDATE candle_gaps
-          SET
-            repair_attempt_count = 0,
-            status = CASE WHEN status = 'UNRECOVERABLE' THEN 'OPEN' ELSE status END,
-            updated_at = NOW();
-        `
-      );
-
-      await client.query('COMMIT');
-    } catch (err) {
-      await client.query('ROLLBACK').catch(() => { });
-      console.log('[PrimaryExchange] Failed to persist primary switch:', err);
-      return res.status(500).json({
-        error: 'Failed to persist primary exchange switch',
-      });
-    } finally {
-      client.release();
-    }
-
-    currentPrimaryExchange = primary;
-
-    // Update is_primary_active in provider_health based on whether MEXC is primary
-    const isMexcPrimary = primary === 'MEXC';
-    await pool.query(
-      `UPDATE provider_health SET is_primary_active = $1, recorded_at = NOW() WHERE provider = 'MEXC';`,
-      [isMexcPrimary]
-    ).catch(() => { });
-    for (const row of cachedMexcHealthByComponent.values()) {
-      row.is_primary_active = isMexcPrimary;
-    }
-
-    await syncBinanceLiveSource(`MANUAL_PRIMARY_${primary}`);
-
-    const logMsg = `Primary exchange switched from ${previousPrimary} to ${primary}. Gap retries reset.`;
-    console.log(`[PrimaryExchange] ${logMsg}`);
-    appendCollectorLog('PRIMARY_EXCHANGE_CHANGED', logMsg);
-
-    return res.json({
-      primary,
-      previous: previousPrimary,
-      testOnly: true,
-    });
-  });
-
-  // Step 5.9.2b Test-only route to set/restore failoverState for verification (remove in 5.11)
-  app.post('/api/v1/_test/failover-state', (req, res) => {
-    const { state } = req.body || {};
-    const allowed: FailoverState[] = ['PRIMARY_OK', 'FALLBACK_PENDING', 'FALLBACK_ACTIVE', 'RETURN_PENDING'];
-    if (!allowed.includes(state)) {
-      return res.status(400).json({ error: `Invalid state: ${state}` });
-    }
-    const previous = failoverState;
-    failoverState = state;
-    return res.json({ previous, current: failoverState, testOnly: true });
-  });
-
-  app.get('/api/v1/_test/failover-state', async (_req, res) => {
-    await evaluateRealFailoverStateMachine();
-    return res.json({ current: failoverState, testOnly: true });
-  });
-
-  // Step 5.9.2c Outage simulation test switch (remove in 5.11)
-  app.post('/api/v1/_test/simulate-outage', async (req, res) => {
-    const { on, backdateAnchorMs, dbTimeoutMs } = req.body || {};
-    if (typeof on !== 'boolean') {
-      return res.status(400).json({ error: 'Body must contain "on": boolean' });
-    }
-    if (backdateAnchorMs !== undefined) {
-      if (typeof backdateAnchorMs !== 'number' || !Number.isFinite(backdateAnchorMs) || backdateAnchorMs <= 0) {
-        return res.status(400).json({ error: 'backdateAnchorMs must be a positive epoch-ms number' });
-      }
-      testBackdateAnchorMs = on ? backdateAnchorMs : null;
-    } else if (!on) {
-      testBackdateAnchorMs = null;
-    }
-    if (dbTimeoutMs !== undefined) {
-      if (typeof dbTimeoutMs !== 'number' || !Number.isFinite(dbTimeoutMs) || dbTimeoutMs < 0) {
-        return res.status(400).json({ error: 'dbTimeoutMs must be a non-negative number of milliseconds' });
-      }
-      testDbConnectTimeoutRejectUntilMs = dbTimeoutMs > 0 ? Date.now() + dbTimeoutMs : null;
-    }
-    simulatedPrimaryOutage = on;
-    await evaluateRealFailoverStateMachine();
-    return res.json({
-      simulatedOutage: simulatedPrimaryOutage,
-      failoverState,
-      dbConnectTimeoutSimRemainingMs:
-        testDbConnectTimeoutRejectUntilMs === null
-          ? 0
-          : Math.max(0, testDbConnectTimeoutRejectUntilMs - Date.now()),
-      testOnly: true,
-    });
-  });
-
-  app.get('/api/v1/_test/simulate-outage', async (_req, res) => {
-    await evaluateRealFailoverStateMachine();
-    return res.json({
-      simulatedOutage: simulatedPrimaryOutage,
-      failoverState,
-      dbConnectTimeoutSimRemainingMs:
-        testDbConnectTimeoutRejectUntilMs === null
-          ? 0
-          : Math.max(0, testDbConnectTimeoutRejectUntilMs - Date.now()),
-      testOnly: true,
-    });
-  });
-
-  // TEST-ONLY (remove in 5.11): force return-check continuity failure for testing
-  app.post('/api/v1/_test/force-return-fail', (req, res) => {
-    const { on } = req.body || {};
-    if (typeof on !== 'boolean') {
-      return res.status(400).json({ error: 'Body must contain "on": boolean' });
-    }
-    forcedReturnCheckFail = on;
-    return res.json({ forcedReturnCheckFail, testOnly: true });
-  });
-
   // Step 5.9.2c Test-only route to simulate MEXC K-line WebSocket down (remove in 5.11)
   app.post('/api/v1/_test/kline-ws-down', (req, res) => {
     const { on } = req.body || {};
@@ -10477,25 +9583,6 @@ async function startServer() {
     return res.json({
       simulatedKlineWsDown,
       testOnly: true,
-    });
-  });
-
-  // TEST-ONLY: expose return-check REST call count (remove in 5.11)
-  app.get('/api/v1/_test/founder-check-stats', (_req, res) => {
-    return res.json({ returnCheckRestCallCount: returnCheckBackground.getState().lastRestCallCount, testOnly: true });
-  });
-
-  // Step 5.9.2b Failover State Machine Selftest endpoint
-  app.get('/api/v1/_test/failover-selftest', async (_req, res) => {
-    const selftestResult = runFailoverStateMachineSelftest();
-    const prevPrimary = currentPrimaryExchange;
-    currentPrimaryExchange = 'BINANCE';
-    const engineGuardResultWhenBinance = await runGapReconciliation();
-    currentPrimaryExchange = prevPrimary;
-
-    res.json({
-      ...selftestResult,
-      engineGuardResultWhenBinance,
     });
   });
 
@@ -10787,127 +9874,28 @@ async function startServer() {
   // ============================================================================
   app.get('/api/v1/_test/instruments', async (_req, res) => {
     try {
-      const [
-        totalResult,
-        byMarketResult,
-        binanceMappedResult,
-        activeBinanceMappedResult,
-        byStatusResult,
-        byQuoteAssetResult,
-        byContractTypeResult,
-        byIsPerpetualResult,
-        byIsBinanceFallbackEligibleResult,
-        sampleResult,
-      ] = await Promise.all([
+      const [totalResult, byMarketResult, byStatusResult, byQuoteAssetResult, byContractTypeResult, byIsPerpetualResult, sampleResult] = await Promise.all([
         pool.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM instruments'),
-        pool.query<{ market_type: string; count: string }>(
-          'SELECT market_type, COUNT(*)::text AS count FROM instruments GROUP BY market_type ORDER BY market_type'
-        ),
-        pool.query<{ count: string }>(
-          'SELECT COUNT(*)::text AS count FROM instruments WHERE is_binance_fallback_eligible = TRUE AND binance_symbol IS NOT NULL'
-        ),
-        pool.query<{ count: string }>(
-          "SELECT COUNT(*)::text AS count FROM instruments WHERE status = 'ACTIVE' AND is_binance_fallback_eligible = TRUE"
-        ),
-        pool.query<{ status: string; count: string }>(
-          'SELECT status, COUNT(*)::text AS count FROM instruments GROUP BY status ORDER BY status'
-        ),
-        pool.query<{ quote_asset: string; count: string }>(
-          'SELECT quote_asset, COUNT(*)::text AS count FROM instruments GROUP BY quote_asset ORDER BY quote_asset'
-        ),
-        pool.query<{ contract_type: string; count: string }>(
-          'SELECT contract_type, COUNT(*)::text AS count FROM instruments GROUP BY contract_type ORDER BY contract_type'
-        ),
-        pool.query<{ is_perpetual: boolean; count: string }>(
-          'SELECT is_perpetual, COUNT(*)::text AS count FROM instruments GROUP BY is_perpetual ORDER BY is_perpetual'
-        ),
-        pool.query<{ is_binance_fallback_eligible: boolean; count: string }>(
-          'SELECT is_binance_fallback_eligible, COUNT(*)::text AS count FROM instruments GROUP BY is_binance_fallback_eligible ORDER BY is_binance_fallback_eligible'
-        ),
-        pool.query(
-          `
-            SELECT
-              instrument_id,
-              market_type,
-              display_symbol,
-              mexc_symbol,
-              binance_symbol,
-              tiingo_symbol,
-              twelvedata_symbol,
-              base_asset,
-              quote_asset,
-              settlement_asset,
-              contract_size,
-              contract_type,
-              is_perpetual,
-              status,
-              is_public_api_available,
-              is_binance_fallback_eligible,
-              normalization_metadata,
-              discovered_at,
-              updated_at
-            FROM instruments
-            ORDER BY instrument_id ASC
-            LIMIT 3
-          `
-        ),
+        pool.query<{ market_type: string; count: string }>('SELECT market_type, COUNT(*)::text AS count FROM instruments GROUP BY market_type ORDER BY market_type'),
+        pool.query<{ status: string; count: string }>('SELECT status, COUNT(*)::text AS count FROM instruments GROUP BY status ORDER BY status'),
+        pool.query<{ quote_asset: string; count: string }>('SELECT quote_asset, COUNT(*)::text AS count FROM instruments GROUP BY quote_asset ORDER BY quote_asset'),
+        pool.query<{ contract_type: string; count: string }>('SELECT contract_type, COUNT(*)::text AS count FROM instruments GROUP BY contract_type ORDER BY contract_type'),
+        pool.query<{ is_perpetual: boolean; count: string }>('SELECT is_perpetual, COUNT(*)::text AS count FROM instruments GROUP BY is_perpetual ORDER BY is_perpetual'),
+        pool.query(`SELECT instrument_id, market_type, display_symbol, mexc_symbol, tiingo_symbol, twelvedata_symbol, base_asset, quote_asset, settlement_asset, contract_size, contract_type, is_perpetual, status, is_public_api_available, normalization_metadata, discovered_at, updated_at FROM instruments ORDER BY instrument_id ASC LIMIT 3`),
       ]);
-
       const countByMarketType: Record<string, number> = {};
-      for (const row of byMarketResult.rows) {
-        countByMarketType[row.market_type] = Number(row.count);
-      }
-
+      for (const row of byMarketResult.rows) countByMarketType[row.market_type] = Number(row.count);
       const status: Record<string, number> = {};
-      for (const row of byStatusResult.rows) {
-        status[row.status] = Number(row.count);
-      }
-
+      for (const row of byStatusResult.rows) status[row.status] = Number(row.count);
       const quote_asset: Record<string, number> = {};
-      for (const row of byQuoteAssetResult.rows) {
-        quote_asset[row.quote_asset] = Number(row.count);
-      }
-
+      for (const row of byQuoteAssetResult.rows) quote_asset[row.quote_asset] = Number(row.count);
       const contract_type: Record<string, number> = {};
-      for (const row of byContractTypeResult.rows) {
-        contract_type[row.contract_type] = Number(row.count);
-      }
-
+      for (const row of byContractTypeResult.rows) contract_type[row.contract_type] = Number(row.count);
       const is_perpetual: Record<string, number> = {};
-      for (const row of byIsPerpetualResult.rows) {
-        is_perpetual[String(row.is_perpetual)] = Number(row.count);
-      }
-
-      const is_binance_fallback_eligible: Record<string, number> = {};
-      for (const row of byIsBinanceFallbackEligibleResult.rows) {
-        is_binance_fallback_eligible[String(row.is_binance_fallback_eligible)] = Number(row.count);
-      }
-
-      res.json({
-        total: Number(totalResult.rows[0]?.count ?? 0),
-        countByMarketType,
-        binanceMappedCount: Number(binanceMappedResult.rows[0]?.count ?? 0),
-        activeBinanceMappedCount: Number(activeBinanceMappedResult.rows[0]?.count ?? 0),
-        status,
-        quote_asset,
-        contract_type,
-        is_perpetual,
-        is_binance_fallback_eligible,
-        samples: sampleResult.rows,
-      });
+      for (const row of byIsPerpetualResult.rows) is_perpetual[String(row.is_perpetual)] = Number(row.count);
+      res.json({ total: Number(totalResult.rows[0]?.count ?? 0), countByMarketType, status, quote_asset, contract_type, is_perpetual, samples: sampleResult.rows });
     } catch {
-      res.status(503).json({
-        total: 0,
-        countByMarketType: {},
-        binanceMappedCount: 0,
-        activeBinanceMappedCount: 0,
-        status: {},
-        quote_asset: {},
-        contract_type: {},
-        is_perpetual: {},
-        is_binance_fallback_eligible: {},
-        samples: [],
-      });
+      res.status(503).json({ total: 0, countByMarketType: {}, status: {}, quote_asset: {}, contract_type: {}, is_perpetual: {}, samples: [] });
     }
   });
   // ============================================================================
@@ -10961,8 +9949,6 @@ async function startServer() {
               component,
               timeframe,
               health_state,
-              is_primary_active,
-              is_fallback_active,
               provider_session_id,
               last_usable_event_at,
               reconnect_count,
@@ -11038,19 +10024,15 @@ async function startServer() {
         const [qualCountsResult, btcSampleResult, topSamplesResult] = await Promise.all([
           pool.query<{ total_rows: string; qualified: string; not_qualified: string }>(
             `
-              SELECT
+            SELECT
                 COUNT(*)::text AS total_rows,
                 COUNT(*) FILTER (
-                  WHERE passes_default_safety = TRUE
-                    AND (passes_default_turnover = TRUE OR passes_default_oi = TRUE)
+                WHERE ${scannerThresholdQualificationSql('ls')}
                 )::text AS qualified,
                 COUNT(*) FILTER (
-                  WHERE NOT (
-                    passes_default_safety = TRUE
-                    AND (passes_default_turnover = TRUE OR passes_default_oi = TRUE)
-                  )
+                WHERE NOT (${scannerThresholdQualificationSql('ls')})
                 )::text AS not_qualified
-              FROM liquidity_snapshots
+            FROM liquidity_snapshots ls
               WHERE snapshot_time = $1::timestamptz
             `,
             [latestSnapshotTime]
@@ -11406,8 +10388,6 @@ async function startServer() {
               component,
               timeframe,
               health_state,
-              is_primary_active,
-              is_fallback_active,
               provider_session_id,
               last_usable_event_at,
               reconnect_count,
@@ -11628,7 +10608,6 @@ async function startServer() {
         btcOldestRes,
         btcNewestRes,
         btcRefRes,
-        monthBoundary,
         derivedHealthRes,
       ] = await Promise.all([
         pool.query<{
@@ -11771,9 +10750,6 @@ async function startServer() {
             ORDER BY timeframe, candle_open_time DESC
           `
         ),
-        cachedMonthBoundaryComparison
-          ? Promise.resolve(cachedMonthBoundaryComparison)
-          : runUtcMonthBoundaryTest(),
         pool.query(
           `
             SELECT
@@ -11782,8 +10758,6 @@ async function startServer() {
               component,
               timeframe,
               health_state,
-              is_primary_active,
-              is_fallback_active,
               provider_session_id,
               last_usable_event_at,
               reconnect_count,
@@ -12001,7 +10975,6 @@ async function startServer() {
           minIntervalMs: KLINE_BACKFILL_MIN_INTERVAL_MS,
           maxRequestsPerSecond: 1000 / KLINE_BACKFILL_MIN_INTERVAL_MS,
           mexcMaxPointsPerRequest: MEXC_KLINE_MAX_POINTS_PER_REQUEST,
-          binanceMaxLimitPerRequest: BINANCE_KLINE_MAX_LIMIT_PER_REQUEST,
         },
         backfillProgress: {
           activeWorkers: activeKlineBackfillWorkers,
@@ -12019,7 +10992,6 @@ async function startServer() {
           constituentMonthlyCandles: btcNewest3MConstituentMonths,
         },
         derivedKlineProviderHealth: derivedHealthRes.rows,
-        monthBoundaryComparison: monthBoundary,
       });
     } catch {
       res.status(503).json({
@@ -12030,7 +11002,6 @@ async function startServer() {
         btcUsdtByTimeframe: {},
         btcUsdtNewestClosed3MVerification: null,
         derivedKlineProviderHealth: [],
-        monthBoundaryComparison: null,
       });
     }
   });
@@ -12693,8 +11664,7 @@ async function startServer() {
           FROM liquidity_snapshots ls
           JOIN latest_run lr ON ls.snapshot_time = lr.snapshot_time
           JOIN instruments i ON i.instrument_id = ls.instrument_id
-          WHERE ls.passes_default_safety = TRUE
-            AND (ls.passes_default_turnover = TRUE OR ls.passes_default_oi = TRUE)
+          WHERE ${scannerThresholdQualificationSql('ls')}
             AND i.status = 'ACTIVE'
             AND i.is_public_api_available = TRUE
             AND i.mexc_symbol IS NOT NULL
@@ -12776,8 +11746,7 @@ async function startServer() {
           FROM liquidity_snapshots ls
           JOIN latest_run lr ON ls.snapshot_time = lr.snapshot_time
           JOIN instruments i ON i.instrument_id = ls.instrument_id
-          WHERE ls.passes_default_safety = TRUE
-            AND (ls.passes_default_turnover = TRUE OR ls.passes_default_oi = TRUE)
+          WHERE ${scannerThresholdQualificationSql('ls')}
             AND i.status = 'ACTIVE'
             AND i.is_public_api_available = TRUE
             AND i.mexc_symbol IS NOT NULL
@@ -13445,8 +12414,7 @@ async function startServer() {
             FROM liquidity_snapshots ls
             JOIN latest_run lr ON ls.snapshot_time = lr.snapshot_time
             JOIN instruments i ON i.instrument_id = ls.instrument_id
-            WHERE ls.passes_default_safety = TRUE
-              AND (ls.passes_default_turnover = TRUE OR ls.passes_default_oi = TRUE)
+            WHERE ${scannerThresholdQualificationSql('ls')}
               AND i.status = 'ACTIVE'
               AND i.is_public_api_available = TRUE
               AND i.mexc_symbol IS NOT NULL

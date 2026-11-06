@@ -503,7 +503,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 <li><strong className="text-white">LOW SWEEP:</strong> Cross below Low + candle close above Low.</li>
               </ul>
               <p>
-                <strong className="text-white">4. Pending State:</strong> An immediate crossing marks the event as <code>LIVE / AWAITING CLOSE</code> until the HTF candle closes. Repeated recrosses never duplicate the event.
+                <strong className="text-white">4. Event History:</strong> The table shows the latest completed outcome for each instrument and timeframe. Repeated recrosses never duplicate the event.
               </p>
             </div>
             <div className="pt-2 border-t border-[#1E3A63] flex justify-end">

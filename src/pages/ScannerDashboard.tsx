@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   filterAndSortEvents,
   computeSummaryMetrics,
@@ -6,7 +6,6 @@ import {
 import { useScannerStore } from '../store/useScannerStore';
 import { CompactSummary } from '../components/CompactSummary';
 import { MainControlFilter } from '../components/MainControlFilter';
-import { ActiveFilterChips } from '../components/ActiveFilterChips';
 import { ScannerTable } from '../components/ScannerTable';
 import { EventDetailDrawer } from '../components/EventDetailDrawer';
 import { AlertTriangle, RefreshCw, WifiOff, ShieldAlert } from 'lucide-react';
@@ -14,12 +13,16 @@ import { AlertTriangle, RefreshCw, WifiOff, ShieldAlert } from 'lucide-react';
 export const ScannerDashboard: React.FC = () => {
   // Zustand store state & actions
   const events = useScannerStore((s) => s.events);
+  const isInitialDataLoaded = useScannerStore((s) => s.isInitialDataLoaded);
   const filters = useScannerStore((s) => s.filters);
+  const thresholdSettingsLoaded = useScannerStore((s) => s.thresholdSettingsLoaded);
   const selectedEventId = useScannerStore((s) => s.selectedEventId);
   const isDrawerOpen = useScannerStore((s) => s.isDrawerOpen);
   const updateFilter = useScannerStore((s) => s.updateFilter);
+  const loadThresholdSettings = useScannerStore((s) => s.loadThresholdSettings);
+  const setLiveEvents = useScannerStore((s) => s.setLiveEvents);
+  const setLiveClusters = useScannerStore((s) => s.setLiveClusters);
   const resetFilters = useScannerStore((s) => s.resetFilters);
-  const removeSingleFilter = useScannerStore((s) => s.removeSingleFilter);
   const selectEvent = useScannerStore((s) => s.selectEvent);
   const closeDrawer = useScannerStore((s) => s.closeDrawer);
   const togglePin = useScannerStore((s) => s.togglePin);
@@ -27,6 +30,15 @@ export const ScannerDashboard: React.FC = () => {
   const runSimulatedTick = useScannerStore((s) => s.runSimulatedTick);
 
   const [isReconciling, setIsReconciling] = useState<boolean>(false);
+  const reconcileInFlightRef = useRef(false);
+  const [isScanning, setIsScanning] = useState(false);
+  const scanInFlightRef = useRef(false);
+  const [scanMessage, setScanMessage] = useState('');
+  const canScan = thresholdSettingsLoaded;
+
+  useEffect(() => {
+    void loadThresholdSettings();
+  }, [loadThresholdSettings]);
 
   // Run periodic time ticker
   useEffect(() => {
@@ -51,6 +63,20 @@ export const ScannerDashboard: React.FC = () => {
     return list;
   }, [events, filters]);
 
+  // One visible row per instrument/timeframe; when both sides cross in one
+  // candle, the event detected most recently is the displayed cross.
+  const displayedEvents = useMemo(() => {
+    const latestByInstrumentTimeframe = new Map<string, (typeof filteredEvents)[number]>();
+    for (const event of filteredEvents) {
+      const key = `${event.instrumentId ?? event.symbol ?? event.id}|${event.timeframe}`;
+      const previous = latestByInstrumentTimeframe.get(key);
+      if (!previous || Date.parse(event.timestamp) >= Date.parse(previous.timestamp)) {
+        latestByInstrumentTimeframe.set(key, event);
+      }
+    }
+    return Array.from(latestByInstrumentTimeframe.values());
+  }, [filteredEvents]);
+
   // Aggregate metrics computed dynamically
   const summaryMetrics = useMemo(() => {
     return computeSummaryMetrics(events);
@@ -67,12 +93,118 @@ export const ScannerDashboard: React.FC = () => {
   }, [isDrawerOpen, selectedEventId, filteredEvents, events]);
 
   // Manual refresh / reconciliation handler per PRD 22.3 & design.md 10.6
-  const handleRefreshReconcile = () => {
+  const handleRefreshReconcile = async () => {
+    if (reconcileInFlightRef.current) return;
+    reconcileInFlightRef.current = true;
+    const startedAt = Date.now();
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 20_000);
     setIsReconciling(true);
-    setTimeout(() => {
-      setIsReconciling(false);
+    try {
+      const response = await fetch('/api/v1/scanner/reconcile', {
+        method: 'POST',
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error(`Reconcile failed (${response.status})`);
+      const state = await response.json() as {
+        events?: unknown;
+        clusters?: unknown;
+        reconcile?: unknown;
+      };
+      setLiveEvents(state.events);
+      setLiveClusters(state.clusters);
       updateFilter({ dataQuality: 'FRESH' });
-    }, 400);
+      console.info('[Scanner] manual reconcile response', {
+        durationMs: Date.now() - startedAt,
+        status: response.status,
+        reconcile: state.reconcile,
+      });
+    } catch (error) {
+      updateFilter({ dataQuality: 'STALE' });
+      console.error('[Scanner] manual reconcile failed', {
+        durationMs: Date.now() - startedAt,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      window.clearTimeout(timeoutId);
+      reconcileInFlightRef.current = false;
+      setIsReconciling(false);
+    }
+  };
+
+  const scanMessageTimeoutRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (scanMessageTimeoutRef.current !== null) {
+      window.clearTimeout(scanMessageTimeoutRef.current);
+    }
+  }, []);
+
+  const handleScan = async () => {
+    if (!canScan) {
+      setScanMessage('Threshold settings are still loading');
+      return;
+    }
+    if (scanInFlightRef.current) return;
+    scanInFlightRef.current = true;
+    setIsScanning(true);
+    if (scanMessageTimeoutRef.current !== null) {
+      window.clearTimeout(scanMessageTimeoutRef.current);
+      scanMessageTimeoutRef.current = null;
+    }
+    setScanMessage('');
+    const progressTimer = window.setInterval(async () => {
+      try {
+        const response = await fetch('/api/v1/scanner/progress');
+        if (!response.ok) return;
+        const progress = await response.json() as {
+          scanning?: boolean;
+          stage?: string;
+          current?: number;
+          total?: number;
+          elapsedMs?: number;
+        };
+        if (!progress.scanning) return;
+        const elapsedSeconds = Math.floor((progress.elapsedMs ?? 0) / 1000);
+        const elapsed = `${String(Math.floor(elapsedSeconds / 60)).padStart(2, '0')}:${String(elapsedSeconds % 60).padStart(2, '0')}`;
+        setScanMessage(`Stage: ${progress.stage}, ${progress.current ?? 0} of ${progress.total ?? 0} symbols, elapsed ${elapsed}`);
+      } catch {
+        // Progress polling is best-effort; the Scan request remains authoritative.
+      }
+    }, 100);
+    try {
+      const response = await fetch('/api/v1/scanner/scan', { method: 'POST' });
+      if (response.status === 409) {
+        setScanMessage('scan already running');
+        return;
+      }
+      const result = await response.json() as { qualifyingCount?: number; scanned?: number; eventsFound?: number; failed?: number; error?: string };
+      const hasSummary = typeof result.scanned === 'number' && typeof result.eventsFound === 'number' && typeof result.failed === 'number';
+      const summary = hasSummary
+        ? `Qualifying ${result.qualifyingCount ?? 0}; scanned ${result.scanned}; events found ${result.eventsFound}; failed ${result.failed}`
+        : '';
+      if (!response.ok) {
+        throw new Error([summary, result.error || `Scan failed (${response.status})`].filter(Boolean).join(' — '));
+      }
+      const stateResponse = await fetch('/api/v1/scanner/state');
+      if (!stateResponse.ok) throw new Error(`Scanner data reload failed (${stateResponse.status})`);
+      const state = await stateResponse.json() as { events?: unknown; clusters?: unknown };
+      setLiveEvents(state.events);
+      setLiveClusters(state.clusters);
+      if (summary) {
+        setScanMessage(summary);
+        scanMessageTimeoutRef.current = window.setTimeout(() => {
+          setScanMessage('');
+          scanMessageTimeoutRef.current = null;
+        }, 10_000);
+      }
+    } catch (error) {
+      setScanMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      window.clearInterval(progressTimer);
+      scanInFlightRef.current = false;
+      setIsScanning(false);
+    }
   };
 
   return (
@@ -83,7 +215,6 @@ export const ScannerDashboard: React.FC = () => {
       {/* 2. Controls Row + More Filters (Collapsible section expanding downward) */}
       <MainControlFilter
         filters={filters}
-        resultCount={filteredEvents.length}
         onChangeFilter={updateFilter}
         onRefreshReconcile={handleRefreshReconcile}
         isReconciling={isReconciling}
@@ -155,12 +286,16 @@ export const ScannerDashboard: React.FC = () => {
         </div>
       )}
 
-      {/* 3. Active Filter Chips with Clear Filters button */}
-      <ActiveFilterChips
-        filters={filters}
-        onResetFilters={resetFilters}
-        onRemoveFilter={removeSingleFilter}
-      />
+      {/* 3. Scan action occupies the former active-filter row */}
+      <div className="flex items-center gap-3 border-b border-[#1E3A63] bg-[#08162B] px-3 py-2 text-xs">
+        <button type="button" onClick={handleScan} disabled={isScanning || !canScan} className="rounded border border-[#2563eb] bg-[#14335E] px-3 py-1.5 font-semibold text-white hover:bg-[#1d4a83] disabled:cursor-wait disabled:opacity-50">
+           {isScanning ? <><svg aria-hidden="true" viewBox="0 0 24 24" className="mr-1 inline h-3.5 w-3.5 animate-spin"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeWidth="3" opacity="0.25" /><path d="M21 12a9 9 0 0 0-9-9" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" /></svg>Scanning…</> : 'Scan'}
+        </button>
+         <span className="text-xs font-mono-nums text-[#8d90a0] px-1 whitespace-nowrap">
+           <span className="text-white font-semibold">{displayedEvents.length}</span> events
+         </span>
+        {scanMessage && <span role="status" aria-live="polite" className="text-[#c3c6d7]">{scanMessage}</span>}
+      </div>
 
       {/* 4. Results Table with Event Detail Drawer */}
       <div className="flex-1 flex overflow-hidden relative">
@@ -172,7 +307,8 @@ export const ScannerDashboard: React.FC = () => {
           }`}
         >
           <ScannerTable
-            events={filteredEvents}
+            events={displayedEvents}
+            isLoading={isScanning || !isInitialDataLoaded}
             selectedEventId={isDrawerOpen ? selectedEventId : null}
             onSelectEvent={(evt) => selectEvent(evt)}
             onTogglePin={togglePin}

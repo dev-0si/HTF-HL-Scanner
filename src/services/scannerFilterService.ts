@@ -9,6 +9,35 @@ import {
 
 const TIMEFRAME_STORAGE_KEY = 'htf_scanner_timeframe';
 
+export interface ServerThresholdSettings {
+  liquidityThreshold: number | null;
+  oiThreshold: number | null;
+  turnoverThreshold: number | null;
+}
+
+export async function loadThresholdSettings(): Promise<ServerThresholdSettings> {
+  const response = await fetch('/api/v1/scanner/thresholds');
+  if (!response.ok) throw new Error(`Threshold settings load failed (${response.status})`);
+  return await response.json() as ServerThresholdSettings;
+}
+
+let thresholdSaveTimer: ReturnType<typeof setTimeout> | undefined;
+
+export function saveThresholdSettings(settings: ServerThresholdSettings): void {
+  if (thresholdSaveTimer) clearTimeout(thresholdSaveTimer);
+  thresholdSaveTimer = setTimeout(() => {
+    void fetch('/api/v1/scanner/thresholds', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings),
+    }).then((response) => {
+      if (!response.ok) console.error(`[Settings] Threshold save failed (${response.status})`);
+    }).catch((error) => {
+      console.error('[Settings] Threshold save failed:', error);
+    });
+  }, 250);
+}
+
 export function getSavedTimeframe(): Timeframe | 'ALL' {
   if (typeof window === 'undefined') return 'ALL';
   try {
@@ -17,7 +46,7 @@ export function getSavedTimeframe(): Timeframe | 'ALL' {
       return saved as Timeframe | 'ALL';
     }
   } catch {
-    // fallback
+    // use default filter behavior
   }
   return 'ALL';
 }
@@ -27,37 +56,37 @@ export function saveTimeframe(tf: Timeframe | 'ALL'): void {
   try {
     window.localStorage.setItem(TIMEFRAME_STORAGE_KEY, tf);
   } catch {
-    // fallback
+    // use default filter behavior
   }
 }
 
-export const DEFAULT_FILTERS: ScannerFilterState = {
+const DEFAULT_FILTERS_BASE: ScannerFilterState = {
   timeframe: getSavedTimeframe(),
   market: 'ALL',
   eventType: 'ALL',
   searchQuery: '',
-  ranking: 'relevance',
+  liquidityEnabled: false,
+  liquidityThreshold: 0,
+  liquidityPreset: 'Custom',
+  liquidityCustom: 0,
 
-  // System Safety: default $500K 24h Turnover, enabled (PRD Section 7.3)
-  systemSafetyEnabled: true,
-  systemSafetyThreshold: 500_000,
+  turnoverEnabled: false,
+  turnoverThreshold: 0,
+  turnoverPreset: 'Custom',
+  turnoverCustom: 0,
 
-  // User Turnover: default $1M+, enabled (PRD Section 7.4)
-  turnoverEnabled: true,
-  turnoverThreshold: 1_000_000,
-  turnoverPreset: '$1M+',
-  turnoverCustom: 1_000_000,
+  oiEnabled: false,
+  oiThreshold: 0,
+  oiPreset: 'Custom',
+  oiCustom: 0,
 
-  // User OI: default $1M+, enabled (PRD Section 7.5)
-  oiEnabled: true,
-  oiThreshold: 1_000_000,
-  oiPreset: '$1M+',
-  oiCustom: 1_000_000,
-
-  // Default qualification: Safety AND (Turnover OR OI) (PRD Section 7.6)
-  qualificationMode: 'OR',
   dataQuality: 'FRESH',
   showPinnedOnly: false,
+};
+
+export const DEFAULT_FILTERS: ScannerFilterState = {
+  ...DEFAULT_FILTERS_BASE,
+  dataQuality: 'FRESH',
 };
 
 export function filterAndSortEvents(
@@ -109,14 +138,18 @@ export function filterAndSortEvents(
       return false;
     }
 
-    // 6. Client-Side Liquidity Qualification (PRD Section 7.3 - 7.6)
+    // 6. Independent Liquidity, Turnover and OI filters.
     const eventTurnover = evt.turnover24hUsd ?? evt.volume24hUsd ?? 0;
     const eventOi = evt.openInterestUsd;
 
-    // System Safety Pass
-    const safetyPass =
-      !filters.systemSafetyEnabled ||
-      eventTurnover >= filters.systemSafetyThreshold;
+    // Missing depth follows Turnover's null-as-zero comparison rule.
+    const liquidityAmount = evt.liquidityAmountUsd ?? 0;
+    const liquidityTarget =
+      filters.liquidityPreset === 'Custom'
+        ? filters.liquidityCustom
+        : (PRESET_THRESHOLD_VALUES[filters.liquidityPreset] ?? filters.liquidityThreshold);
+    const liquidityPass =
+      !filters.liquidityEnabled || liquidityAmount >= liquidityTarget;
 
     // User Turnover Pass
     const userTurnoverTarget =
@@ -133,13 +166,7 @@ export function filterAndSortEvents(
         : (PRESET_THRESHOLD_VALUES[filters.oiPreset] ?? filters.oiThreshold);
     const oiPass = !filters.oiEnabled || (eventOi !== undefined && eventOi >= userOiTarget);
 
-    // PRD Section 7.6 Qualification Logic:
-    // Default: QUALIFIED = Safety Pass AND (Turnover Pass OR OI Pass)
-    // Advanced: QUALIFIED = Safety Pass AND (Turnover Pass AND OI Pass)
-    const isQualified =
-      filters.qualificationMode === 'AND'
-        ? safetyPass && turnoverPass && oiPass
-        : safetyPass && (turnoverPass || oiPass);
+    const isQualified = liquidityPass && turnoverPass && oiPass;
 
     if (!isQualified) {
       return false;
@@ -148,42 +175,17 @@ export function filterAndSortEvents(
     return true;
   });
 
-  // Ranking Control (Default: Scanner relevance per PRD 7.8 & 22.3)
+  // Default scanner relevance order; sortable columns are handled by ScannerTable.
   return [...filtered].sort((a, b) => {
-    // Pinned always prioritized to the very top in all modes
+    // Pinned always prioritized to the very top.
     if (a.isPinned && !b.isPinned) return -1;
     if (!a.isPinned && b.isPinned) return 1;
-
-    switch (filters.ranking) {
-      case 'turnover': {
-        const turnA = a.turnover24hUsd ?? a.volume24hUsd ?? 0;
-        const turnB = b.turnover24hUsd ?? b.volume24hUsd ?? 0;
-        return turnB - turnA;
-      }
-      case 'oi': {
-        const oiA = a.openInterestUsd ?? (a.volume24hUsd ?? 0) * 0.45;
-        const oiB = b.openInterestUsd ?? (b.volume24hUsd ?? 0) * 0.45;
-        return oiB - oiA;
-      }
-      case 'distance': {
-        if (a.deltaPct === undefined) return b.deltaPct === undefined ? 0 : 1;
-        if (b.deltaPct === undefined) return -1;
-        return Math.abs(b.deltaPct) - Math.abs(a.deltaPct);
-      }
-      case 'recency': {
-        return new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime();
-      }
-      case 'relevance':
-      default: {
-        // Scanner relevance: Pending live events first, then confluence, then recent arrival
-        if (a.status === 'pending' && b.status !== 'pending') return -1;
-        if (a.status !== 'pending' && b.status === 'pending') return 1;
-        if ((b.confluenceScore ?? 0) !== (a.confluenceScore ?? 0)) {
-          return (b.confluenceScore ?? 0) - (a.confluenceScore ?? 0);
-        }
-        return new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime();
-      }
+    if (a.status === 'pending' && b.status !== 'pending') return -1;
+    if (a.status !== 'pending' && b.status === 'pending') return 1;
+    if ((b.confluenceScore ?? 0) !== (a.confluenceScore ?? 0)) {
+      return (b.confluenceScore ?? 0) - (a.confluenceScore ?? 0);
     }
+    return new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime();
   });
 }
 

@@ -38,7 +38,12 @@ export interface HTFEvent {
   quoteCurrency?: string;
   timeframe: Timeframe;
   eventType?: EventType;
-  status: EventStatus; // 'pending' displays as 'LIVE / AWAITING CLOSE'
+  lifecycleState?: string | null;
+  isLiquidityQualified?: boolean;
+  latestEventOutcome?: EventType;
+  latestEventResolvedAt?: string;
+  liquidityAmountUsd?: number;
+  status: EventStatus;
   referenceLevel: number;
   referenceType?: 'HIGH' | 'LOW';
   currentPrice: number;
@@ -106,7 +111,6 @@ export const PRESET_THRESHOLD_VALUES: Record<string, number> = {
 // PRD Section 22.3 Controls
 export type MarketTab = 'ALL' | 'Forex' | 'Crypto';
 export type EventTypeButton = 'ALL' | 'High' | 'Low';
-export type RankingOption = 'relevance' | 'turnover' | 'oi' | 'distance' | 'recency';
 export type DataQualityState = 'FRESH' | 'STALE' | 'RECOVERING' | 'DISCONNECTED' | 'INVALID';
 
 export interface ScannerFilterState {
@@ -114,23 +118,22 @@ export interface ScannerFilterState {
   market: MarketTab;
   eventType: EventTypeButton;
   searchQuery: string;
-  ranking: RankingOption;
-
   // More Filters client-side configuration
-  systemSafetyEnabled: boolean;
-  systemSafetyThreshold: number; // default $500,000
+  liquidityEnabled: boolean;
+  liquidityThreshold: number; // 0 represents an empty UI field; server stores NULL
+  liquidityPreset: TurnoverPreset;
+  liquidityCustom: number;
 
   turnoverEnabled: boolean;
-  turnoverThreshold: number; // default $1,000,000
-  turnoverPreset: TurnoverPreset; // default '$1M+'
+  turnoverThreshold: number;
+  turnoverPreset: TurnoverPreset;
   turnoverCustom: number;
 
   oiEnabled: boolean;
-  oiThreshold: number; // default $1,000,000
-  oiPreset: OiPreset; // default '$1M+'
+  oiThreshold: number;
+  oiPreset: OiPreset;
   oiCustom: number;
 
-  qualificationMode: 'OR' | 'AND'; // default 'OR'
   dataQuality: DataQualityState; // default 'FRESH'
 
   // Preserved for watchlist pinning
@@ -158,13 +161,6 @@ export type SortColumn =
   | 'status';
 
 export type SortDirection = 'asc' | 'desc' | 'default';
-
-export interface ActiveFilterChipItem {
-  id: string;
-  label: string;
-  key: keyof ScannerFilterState;
-  def: any;
-}
 
 export interface ScannerSummaryMetrics {
   activeEventsCount: number;

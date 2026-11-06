@@ -45,7 +45,7 @@ export const INITIAL_MOCK_EVENTS: HTFEvent[] = [
     quoteCurrency: 'USDT',
     timeframe: '4H',
     eventType: 'HIGH BREAK',
-    status: 'pending', // LIVE / AWAITING CLOSE
+    status: 'pending', // Historical mock row retained for fixture coverage.
     referenceLevel: 3540.0,
     referenceType: 'HIGH',
     currentPrice: 3584.2,
@@ -118,7 +118,7 @@ export const INITIAL_MOCK_EVENTS: HTFEvent[] = [
     quoteCurrency: 'USDT',
     timeframe: '4H',
     eventType: 'HIGH SWEEP',
-    status: 'pending', // LIVE / AWAITING CLOSE
+    status: 'pending', // Historical mock row retained for fixture coverage.
     referenceLevel: 28.5,
     referenceType: 'HIGH',
     currentPrice: 28.32,
@@ -190,7 +190,7 @@ export const INITIAL_MOCK_EVENTS: HTFEvent[] = [
     quoteCurrency: 'USD',
     timeframe: '4H',
     eventType: 'LOW SWEEP',
-    status: 'pending', // LIVE / AWAITING CLOSE
+    status: 'pending', // Historical mock row retained for fixture coverage.
     referenceLevel: 1.294,
     referenceType: 'LOW',
     currentPrice: 1.2948,
@@ -408,7 +408,7 @@ export const INITIAL_MOCK_EVENTS: HTFEvent[] = [
     quoteCurrency: 'USDT',
     timeframe: 'D',
     eventType: 'LOW SWEEP',
-    status: 'pending', // LIVE / AWAITING CLOSE
+    status: 'pending', // Historical mock row retained for fixture coverage.
     referenceLevel: 10.8,
     referenceType: 'LOW',
     currentPrice: 10.92,
@@ -446,7 +446,7 @@ export const SIMULATED_NEW_CANDIDATES: Omit<HTFEvent, 'id' | 'timestamp' | 'rela
     quoteCurrency: 'USDT',
     timeframe: '4H',
     eventType: 'HIGH BREAK',
-    status: 'pending', // LIVE / AWAITING CLOSE
+    status: 'pending', // Historical mock row retained for fixture coverage.
     referenceLevel: 2.15,
     referenceType: 'HIGH',
     currentPrice: 2.22,
@@ -475,7 +475,7 @@ export const SIMULATED_NEW_CANDIDATES: Omit<HTFEvent, 'id' | 'timestamp' | 'rela
     quoteCurrency: 'USD',
     timeframe: 'D',
     eventType: 'LOW BREAK',
-    status: 'pending', // LIVE / AWAITING CLOSE
+    status: 'pending', // Historical mock row retained for fixture coverage.
     referenceLevel: 0.662,
     referenceType: 'LOW',
     currentPrice: 0.6598,
@@ -504,7 +504,7 @@ export const SIMULATED_NEW_CANDIDATES: Omit<HTFEvent, 'id' | 'timestamp' | 'rela
     quoteCurrency: 'USDT',
     timeframe: 'W',
     eventType: 'HIGH SWEEP',
-    status: 'pending', // LIVE / AWAITING CLOSE
+    status: 'pending', // Historical mock row retained for fixture coverage.
     referenceLevel: 0.145,
     referenceType: 'HIGH',
     currentPrice: 0.1438,
@@ -533,7 +533,7 @@ export const SIMULATED_NEW_CANDIDATES: Omit<HTFEvent, 'id' | 'timestamp' | 'rela
     quoteCurrency: 'USD',
     timeframe: '3M',
     eventType: 'HIGH BREAK',
-    status: 'pending', // LIVE / AWAITING CLOSE
+    status: 'pending', // Historical mock row retained for fixture coverage.
     referenceLevel: 4.45,
     referenceType: 'HIGH',
     currentPrice: 4.56,
@@ -562,7 +562,7 @@ export const SIMULATED_NEW_CANDIDATES: Omit<HTFEvent, 'id' | 'timestamp' | 'rela
     quoteCurrency: 'USD',
     timeframe: '6M',
     eventType: 'LOW SWEEP',
-    status: 'pending', // LIVE / AWAITING CLOSE
+    status: 'pending', // Historical mock row retained for fixture coverage.
     referenceLevel: 100.2,
     referenceType: 'LOW',
     currentPrice: 100.42,
@@ -597,7 +597,7 @@ export function generateSimulatedEvent(): HTFEvent {
     id: `evt-sim-${(template.symbol ?? 'unknown').toLowerCase()}-${template.timeframe.toLowerCase()}-${template.referenceType?.toLowerCase() || 'lvl'}`,
     timestamp: new Date().toISOString(),
     relativeTime: '2s',
-    status: 'pending', // A new crossing always starts as pending (LIVE / AWAITING CLOSE)
+    status: 'pending', // Historical mock row retained for fixture coverage.
     isNewArrival: true,
   };
 }

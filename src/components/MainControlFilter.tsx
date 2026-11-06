@@ -4,7 +4,6 @@ import {
   Timeframe,
   MarketTab,
   EventTypeButton,
-  RankingOption,
   CANONICAL_TIMEFRAMES,
   TURNOVER_PRESETS,
   OI_PRESETS,
@@ -17,18 +16,14 @@ import {
   ChevronDown,
   ChevronUp,
   RefreshCw,
-  AlertTriangle,
   Sliders,
   Check,
-  ShieldCheck,
-  ShieldAlert,
   Database,
   Layers,
 } from 'lucide-react';
 
 interface MainControlFilterProps {
   filters: ScannerFilterState;
-  resultCount: number;
   onChangeFilter: (updated: Partial<ScannerFilterState>) => void;
   onRefreshReconcile: () => void;
   isReconciling?: boolean;
@@ -36,12 +31,12 @@ interface MainControlFilterProps {
 
 export const MainControlFilter: React.FC<MainControlFilterProps> = ({
   filters,
-  resultCount,
   onChangeFilter,
   onRefreshReconcile,
   isReconciling = false,
 }) => {
   const [isMoreFiltersOpen, setIsMoreFiltersOpen] = useState(false);
+  const [filtersLocked, setFiltersLocked] = useState(false);
   const [showQualityMenu, setShowQualityMenu] = useState(false);
   const [hoveredQualityState, setHoveredQualityState] = useState<DataQualityState | null>(null);
   const qualityMenuRef = useRef<HTMLDivElement>(null);
@@ -74,15 +69,6 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
     { id: 'ALL', label: 'All' },
     { id: 'High', label: 'High' },
     { id: 'Low', label: 'Low' },
-  ];
-
-  // Ranking options per PRD 7.8, 22.3 & design.md 10.4
-  const rankingOptions: { id: RankingOption; label: string }[] = [
-    { id: 'relevance', label: 'Scanner relevance' },
-    { id: 'turnover', label: 'Highest Turnover' },
-    { id: 'oi', label: 'Highest OI' },
-    { id: 'distance', label: 'Largest Distance (Δ %)' },
-    { id: 'recency', label: 'Most Recent' },
   ];
 
   // Data quality indicator states per design.md Section 19 & PRD 14.3, 28
@@ -140,10 +126,9 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
 
   // Count active non-default items in More Filters to badge the trigger
   let moreFiltersActiveCount = 0;
-  if (!filters.systemSafetyEnabled) moreFiltersActiveCount++;
+  if (!filters.liquidityEnabled || filters.liquidityPreset !== '$500K+') moreFiltersActiveCount++;
   if (!filters.turnoverEnabled || filters.turnoverPreset !== '$1M+') moreFiltersActiveCount++;
   if (!filters.oiEnabled || filters.oiPreset !== '$1M+') moreFiltersActiveCount++;
-  if (filters.qualificationMode === 'AND') moreFiltersActiveCount++;
 
   return (
     <div className="w-full bg-[#08162B] border-b border-[#1E3A63] text-xs">
@@ -239,34 +224,24 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
           </div>
         </div>
 
-        {/* Right cluster: Ranking control, More Filters, Result count, Refresh/Reconcile, Data Quality */}
+        {/* Right cluster: More Filters, Result count, Refresh/Reconcile, Data Quality */}
         <div className="flex flex-wrap items-center justify-start gap-2 lg:gap-2.5">
-          {/* Ranking control (default: Scanner relevance per PRD 7.8 & 22.3) */}
-          <div className="flex items-center gap-1.5 bg-[#0F284B] px-2 py-1 rounded border border-[#1E3A63]">
-            <span className="text-[11px] text-[#8d90a0] font-medium hidden sm:inline">Sort:</span>
-            <select
-              value={filters.ranking}
-              onChange={(e) => onChangeFilter({ ranking: e.target.value as RankingOption })}
-              className="bg-transparent text-xs text-[#d4e4fa] font-medium outline-none cursor-pointer pr-1"
-            >
-              {rankingOptions.map((opt) => (
-                <option key={opt.id} value={opt.id} className="bg-[#08162B] text-[#d4e4fa]">
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
           {/* More Filters Toggle */}
           <button
             type="button"
-            onClick={() => setIsMoreFiltersOpen((prev) => !prev)}
+            onClick={() => {
+              if (isMoreFiltersOpen) setIsMoreFiltersOpen(false);
+              else {
+                setFiltersLocked(false);
+                setIsMoreFiltersOpen(true);
+              }
+            }}
             className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium border cursor-pointer transition-colors ${
               isMoreFiltersOpen || moreFiltersActiveCount > 0
                 ? 'bg-[#14335E] text-[#38BDF8] border-[#2A4B7C]'
                 : 'bg-[#0F284B] text-[#c3c6d7] border-[#1E3A63] hover:text-white'
             }`}
-            title="Toggle client-side liquidity and qualification filters"
+            title="Toggle independent Liquidity, Turnover and OI filters"
           >
             <Sliders className="w-3.5 h-3.5" />
             <span>More Filters</span>
@@ -281,11 +256,6 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
               <ChevronDown className="w-3.5 h-3.5" />
             )}
           </button>
-
-          {/* Result Count per PRD 22.3 & design.md 10.5 */}
-          <span className="text-xs font-mono-nums text-[#8d90a0] px-1 whitespace-nowrap">
-            <span className="text-white font-semibold">{resultCount}</span> events
-          </span>
 
           {/* Manual Refresh / Reconciliation Button per PRD 22.3 & design.md 10.6 */}
           <button
@@ -390,45 +360,66 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
       {isMoreFiltersOpen && (
         <div className="px-3 sm:px-4 py-3 bg-[#071324] border-t border-[#1E3A63] space-y-3 animate-in slide-in-from-top-1 duration-150">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {/* Column 1: System Safety Turnover (PRD Section 7.3) */}
+            {/* Column 1: Liquidity Filter (PRD Section 7.3) */}
             <div className="bg-[#0A1A31] border border-[#1E3A63] rounded p-2.5 flex flex-col justify-between gap-2">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5">
-                  {filters.systemSafetyEnabled ? (
-                    <ShieldCheck className="w-4 h-4 text-[#34D399]" />
-                  ) : (
-                    <ShieldAlert className="w-4 h-4 text-[#F59E0B]" />
-                  )}
-                  <span className="font-semibold text-white text-xs">System Safety</span>
+                  <Database className="w-4 h-4 text-[#38BDF8]" />
+                  <span className="font-semibold text-white text-xs">Liquidity Filter</span>
                 </div>
 
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={filters.systemSafetyEnabled}
-                    onChange={(e) => onChangeFilter({ systemSafetyEnabled: e.target.checked })}
+                    disabled={filtersLocked}
+                    checked={filters.liquidityEnabled}
+                    onChange={(e) => onChangeFilter({ liquidityEnabled: e.target.checked })}
                     className="w-3.5 h-3.5 rounded accent-[#2563eb] cursor-pointer"
                   />
                   <span className="text-[11px] text-[#c3c6d7]">
-                    {filters.systemSafetyEnabled ? 'Enabled' : 'Disabled'}
+                    {filters.liquidityEnabled ? 'Enabled' : 'Disabled'}
                   </span>
                 </label>
               </div>
 
-              <div className="flex items-center justify-between text-xs pt-1 border-t border-[#1E3A63]/60">
-                <span className="text-[#8d90a0]">Floor Threshold:</span>
-                <span className="font-mono-nums font-semibold text-white">
-                  $500K+ 24h Turnover
-                </span>
-              </div>
-
-              {/* Warning when disabled per PRD Section 7.3 */}
-              {!filters.systemSafetyEnabled && (
-                <div className="bg-[#F59E0B]/10 border border-[#F59E0B]/40 rounded p-1.5 flex items-start gap-1.5 text-[11px] text-[#fbbf24]">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                  <span>Warning: Extremely illiquid markets may become visible.</span>
+              <div className="pt-1 border-t border-[#1E3A63]/60 space-y-2">
+                <div className="flex flex-wrap items-center gap-1">
+                  {TURNOVER_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      disabled={filtersLocked || !filters.liquidityEnabled}
+                      onClick={() => onChangeFilter({
+                        liquidityPreset: preset,
+                        liquidityThreshold: PRESET_THRESHOLD_VALUES[preset] ?? filters.liquidityThreshold,
+                      })}
+                      className={`px-2 py-1 rounded text-[11px] font-mono-nums transition-colors cursor-pointer ${
+                        !filters.liquidityEnabled
+                          ? 'opacity-40 cursor-not-allowed bg-[#0F284B] text-[#8d90a0]'
+                          : filters.liquidityPreset === preset
+                          ? 'bg-[#2563eb] text-white font-semibold'
+                          : 'bg-[#0F284B] text-[#c3c6d7] hover:bg-[#14335E]'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
                 </div>
-              )}
+
+                {filters.liquidityPreset === 'Custom' && filters.liquidityEnabled && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] text-[#8d90a0]">$</span>
+                    <input
+                      type="number"
+                      disabled={filtersLocked}
+                      value={filters.liquidityCustom || ''}
+                      onChange={(e) => onChangeFilter({ liquidityCustom: e.target.value === '' ? 0 : Math.max(0, Number(e.target.value)) })}
+                      className="w-full bg-[#0F284B] border border-[#1E3A63] rounded px-2 py-1 text-xs text-white font-mono-nums outline-none"
+                      placeholder="Enter threshold"
+                    />
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Column 2: Turnover Filter (PRD Section 7.4) */}
@@ -442,6 +433,7 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input
                     type="checkbox"
+                    disabled={filtersLocked}
                     checked={filters.turnoverEnabled}
                     onChange={(e) => onChangeFilter({ turnoverEnabled: e.target.checked })}
                     className="w-3.5 h-3.5 rounded accent-[#2563eb] cursor-pointer"
@@ -461,7 +453,7 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
                       <button
                         key={p}
                         type="button"
-                        disabled={!filters.turnoverEnabled}
+                        disabled={filtersLocked || !filters.turnoverEnabled}
                         onClick={() => {
                           const val = PRESET_THRESHOLD_VALUES[p] ?? filters.turnoverThreshold;
                           onChangeFilter({ turnoverPreset: p, turnoverThreshold: val });
@@ -485,12 +477,13 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
                     <span className="text-[11px] text-[#8d90a0]">$</span>
                     <input
                       type="number"
-                      value={filters.turnoverCustom}
+                      disabled={filtersLocked}
+                      value={filters.turnoverCustom || ''}
                       onChange={(e) =>
-                        onChangeFilter({ turnoverCustom: Math.max(0, Number(e.target.value)) })
+                        onChangeFilter({ turnoverCustom: e.target.value === '' ? 0 : Math.max(0, Number(e.target.value)) })
                       }
                       className="w-full bg-[#0F284B] border border-[#1E3A63] rounded px-2 py-0.5 text-xs text-white font-mono-nums outline-none"
-                      placeholder="e.g. 2500000"
+                      placeholder="Enter threshold"
                     />
                   </div>
                 )}
@@ -508,6 +501,7 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input
                     type="checkbox"
+                    disabled={filtersLocked}
                     checked={filters.oiEnabled}
                     onChange={(e) => onChangeFilter({ oiEnabled: e.target.checked })}
                     className="w-3.5 h-3.5 rounded accent-[#2563eb] cursor-pointer"
@@ -527,7 +521,7 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
                       <button
                         key={p}
                         type="button"
-                        disabled={!filters.oiEnabled}
+                        disabled={filtersLocked || !filters.oiEnabled}
                         onClick={() => {
                           const val = PRESET_THRESHOLD_VALUES[p] ?? filters.oiThreshold;
                           onChangeFilter({ oiPreset: p, oiThreshold: val });
@@ -551,57 +545,29 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
                     <span className="text-[11px] text-[#8d90a0]">$</span>
                     <input
                       type="number"
-                      value={filters.oiCustom}
+                      disabled={filtersLocked}
+                      value={filters.oiCustom || ''}
                       onChange={(e) =>
-                        onChangeFilter({ oiCustom: Math.max(0, Number(e.target.value)) })
+                        onChangeFilter({ oiCustom: e.target.value === '' ? 0 : Math.max(0, Number(e.target.value)) })
                       }
                       className="w-full bg-[#0F284B] border border-[#1E3A63] rounded px-2 py-0.5 text-xs text-white font-mono-nums outline-none"
-                      placeholder="e.g. 2500000"
+                      placeholder="Enter threshold"
                     />
                   </div>
                 )}
               </div>
             </div>
           </div>
-
-          {/* Qualification Logic Switch (PRD Section 7.6) */}
-          <div className="bg-[#0A1A31] border border-[#1E3A63] rounded p-2.5 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="text-[#8d90a0] text-xs font-medium">Qualification Logic:</span>
-              <div className="flex items-center gap-1 bg-[#0F284B] p-0.5 rounded border border-[#1E3A63]">
-                <button
-                  type="button"
-                  onClick={() => onChangeFilter({ qualificationMode: 'OR' })}
-                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
-                    filters.qualificationMode === 'OR'
-                      ? 'bg-[#14335E] text-white font-semibold border border-[#2A4B7C]'
-                      : 'text-[#c3c6d7] hover:text-white'
-                  }`}
-                >
-                  Default (OR)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onChangeFilter({ qualificationMode: 'AND' })}
-                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
-                    filters.qualificationMode === 'AND'
-                      ? 'bg-[#2563eb] text-white font-semibold shadow-xs'
-                      : 'text-[#c3c6d7] hover:text-white'
-                  }`}
-                >
-                  Advanced (AND)
-                </button>
-              </div>
-            </div>
-
-            <div className="text-[11px] font-mono-nums text-[#8d90a0]">
-              Formula:{' '}
-              <span className="text-[#38BDF8] font-semibold">
-                {filters.qualificationMode === 'OR'
-                  ? 'Safety Pass AND (Turnover Pass OR OI Pass)'
-                  : 'Safety Pass AND (Turnover Pass AND OI Pass)'}
-              </span>
-            </div>
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                setFiltersLocked(true);
+                setIsMoreFiltersOpen(false);
+              }}
+              className="px-2.5 py-1 rounded border border-[#1E3A63] bg-[#0F284B] text-xs text-[#c3c6d7] hover:text-white hover:border-[#2A4B7C] transition-colors cursor-pointer"
+              title="Save criteria, lock the filters and close this panel"
+            >Save</button>
           </div>
         </div>
       )}

@@ -1,6 +1,7 @@
 # docs/DECISIONS.md
 
 Keep Vite + React (adapted build); deployment comes later.
+Distance column remains percentage distance from current price to the reference level; unchanged.
 Theme toggle button removed by owner request; its header spot is reserved for a future Alerts button. Change nothing else.
 Backend runs on Node (Express + ws + pg) because AI Studio can't run Python; revisit at deployment
 Scope is USDT-quoted perpetuals only (USDT.P). Other quotes are excluded for now. The allowed quote list is a single setting in server.ts
@@ -178,3 +179,124 @@ This rule overrides any earlier rule that conflicts with it. If code and this ru
     UNVERIFIED: provider_session_id population; reconnect-count aggregation
     across multiple sockets; REST-row state arbitration across kline confirms
     and depth snapshots; the row target for the three-failed-resync trigger.
+
+22. Replace System Safety with an enabled Liquidity filter based
+    on top-10 order-book depth amount (bid plus ask, USD). Default threshold is
+    $500K; use the Turnover presets ($500K+, $1M+, $5M+, $10M+, $50M+, $100M+,
+    Custom). Treat missing depth as $0 when comparing thresholds, matching the
+    Turnover null rule. Liquidity, Turnover, and OI are independent filters,
+    each with its own enable toggle and threshold; no combined filter logic is
+    presented.
+
+23. Scanner Age display follows the implemented floored tiers: seconds below
+    60 seconds, minutes below 60 minutes, hours below 24 hours, otherwise days;
+    append `ago` (for example, `41s ago`, `4m ago`, `5h ago`, `7d ago`).
+
+24. A successful Scan result line hides after 10 seconds. A new scan clears the
+    line immediately; errors remain visible until the next scan.
+
+25. Show eight shimmering skeleton rows during initial table loading and scans;
+    dim existing rows beneath the skeleton while a scan runs.
+
+26. Place the event counter immediately after the Scan button.
+
+27. Remove unused scanner-store code: active filter chips had no UI consumer
+    (repo grep found `ActiveFilterChipItem` only in `src/types/scanner.ts` and
+    `src/store/useScannerStore.ts`; `activeChips` and `computeActiveChips`
+    matches were confined to the store), `sortLiquidity` had no call site,
+    and reducer hop / EVENT_UPDATED diagnostics only wrote to the console.
+
+28. Age uses `detected_at` (local detection time; PRD:1593 says “cross
+    detection time”). Desktop ScannerTable.tsx:367 and mobile
+    ScannerTable.tsx:528 both use `evt.timestamp`. The PRD does not define
+    exact exchange tick time; deferred.
+
+29. Instrument qualification uses only user-entered thresholds:
+    Liquidity >= L OR Open Interest >= O OR Turnover >= T.
+
+30. Blank thresholds do not participate in the OR qualification formula. All
+    three thresholds must be supplied before Scan can run. Any positive numeric
+    threshold is allowed.
+
+31. [Superseded by 47] Remove the safety filter and all other qualification
+    rules. Active status, public API availability, and a non-null MEXC symbol
+    are availability checks only.
+
+32. Do not use default or pre-filled threshold values. Presets such as `$500K+`
+    remain available as explicit user selections; no preset is selected on
+    load.
+
+33. [Superseded by 47] If all three thresholds are blank, block Scan and show
+    “Set at least one threshold to scan”.
+
+34. Store thresholds in a server-side database setting written by the UI and
+    used by both the UI and scan. The setting row starts empty.
+
+35. Scan an instrument on each timeframe with a completed reference candle.
+    Skip missing W/3M/6M/1Y references, do not count them as failures, and pick
+    them up automatically once those references exist.
+
+36. Each event stores initial Open Interest, Turnover, and Liquidity values,
+    with a noted-at time for each metric.
+
+37. Capture initial Open Interest and Turnover when the event is created. A
+    later Scan never replaces any initial value; values stay fixed until event
+    expiry, and a new event receives a new baseline.
+
+38. [Superseded by 49] If Liquidity is unavailable at event creation, capture
+    it the first time depth data arrives during the event. Show a dash until
+    then and keep the dash if depth data never arrives.
+
+39. Each scan-table metric cell shows only a direction arrow and live percentage
+    change versus the event's initial value; do not show initial or current
+    values in the cell.
+
+40. The event drawer shows initial and current Liquidity, Open Interest, and
+    Turnover values, plus the noted-at time for each initial value.
+
+41. Initial-value trends compare only against the event's initial value. Do not
+    use a rolling or 5-minute comparison window.
+
+42. Keep the live depth cap at 100 symbols for this feature. Liquidity refresh
+    for symbols outside the cap remains an open question, not a decision.
+
+43. Show an up arrow in green and a down arrow in red. Show a grey arrow when
+    the absolute percentage change is less than 0.5%.
+
+44. If an initial metric value is zero, show a dash instead of a percentage.
+
+45. [Superseded by 49] Ignore Liquidity depth data that arrives after an event
+    expires; keep the Liquidity dash.
+
+46. [Superseded by 51] Keep the remaining initial-metric trend questions open:
+    unavailable OI or Turnover at event creation, missing or stale live
+    metrics, noted-at time format/timezone, and expired-event current values.
+
+47. All three user thresholds—Liquidity `L`, Open Interest `O`, and Turnover
+    `T`—are required before Scan can run. If any is blank, block Scan and show
+    “Set all three thresholds to scan”. Qualification remains Liquidity >= L
+    OR Open Interest >= O OR Turnover >= T. There is no safety filter or other
+    qualification rule. Active status, public API availability, and a
+    non-null MEXC symbol are availability checks only. This supersedes decisions
+    31 and 33.
+
+48. Presets such as `$500K+` remain user-selected options. Do not pre-fill any
+    threshold or select a preset on load. This clarifies decision 32.
+
+49. At event creation, snapshot the user's Liquidity threshold as the labeled
+    placeholder “threshold (no live depth yet)”, noted at creation time. The
+    scan-table cell shows a dash with no arrow or percentage until depth arrives.
+    The first live depth value during the event replaces the placeholder as the
+    fixed Liquidity baseline, noted at arrival time, and never resets. If depth
+    does not arrive before expiry, keep the labeled placeholder in the drawer
+    and the dash in the cell. Ignore depth arriving after expiry. This
+    supersedes decisions 38 and 45.
+
+50. Store noted-at times in UTC and display them in the viewer's local time as
+    `YYYY-MM-DD HH:mm` with a timezone label. For expired events, show the last
+    value observed before expiry as current, frozen and labeled “at expiry”.
+
+51. Keep open only these questions: (a) OI or Turnover unavailable at event
+    creation; (b) a live metric missing or stale. Noted-at time format/timezone
+    and expired-event current-value behavior are settled by decision 50. This
+    supersedes decision 46.

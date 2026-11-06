@@ -88,11 +88,15 @@ The finalized project universe supports:
 
 The scanner supports:
 
--   eligible active MEXC Futures perpetual contracts
+-   MEXC Futures perpetual instruments subject to the availability checks
+    below
 -   discovered dynamically rather than from a permanently hard-coded
     symbol list
--   liquidity qualification applied according to the finalized liquidity
-    rules
+
+MEXC instrument availability requires active status, public API availability,
+and a non-null MEXC symbol. These are availability checks, not qualification
+rules. Instrument qualification uses only user-entered thresholds in Section
+7.
 
 The scanner must use normalized instrument identities rather than
 relying only on exchange symbol strings.
@@ -181,18 +185,11 @@ There is:
 -   no lower-timeframe candle-close requirement
 -   no penetration threshold
 
-## 5.2 Pending state
+## 5.2 Completed event display
 
-Before the relevant HTF candle closes:
-
--   the event is live
--   the event is pending final Break/Sweep confirmation
-
-The UI must communicate this clearly.
-
-Example:
-
-`LIVE / AWAITING CLOSE`
+The Event column displays outcomes recorded after a candle completes. Live
+crossings remain internal until close; the table does not display a pending
+outcome.
 
 ## 5.3 Resolution
 
@@ -226,6 +223,29 @@ Historical events remain available for event-history functionality.
 Liquidity changes do not delete historical events.
 
 Liquidity qualification/status is a separate layer from event identity.
+
+## 5.6 Initial metric values and event trends
+
+Each event stores initial Open Interest, Turnover, and Liquidity values, with a
+noted-at time for each value. Capture the live Open Interest and Turnover values
+when the event is created. A later Scan never replaces these initial values.
+Keep them fixed until the event expires; a new event receives a new baseline.
+
+At event creation, snapshot the user's Liquidity threshold as a labeled
+placeholder: **threshold (no live depth yet)**. Its noted-at time is the event
+creation time. Show a dash in the scan-table Liquidity cell, with no arrow or
+percentage, until live depth arrives. When depth first arrives during the event,
+replace the placeholder with that first live depth value as the fixed baseline
+and note its arrival time. Never reset that live baseline. If depth never
+arrives before expiry, keep the labeled threshold placeholder in the drawer and
+the dash in the cell. Ignore depth that arrives after expiry.
+
+The trend comparison point is always the event's initial value. Do not use a
+rolling value or a 5-minute window for this comparison. Update the displayed
+trend live as current metric data changes.
+
+The initial-value trend feature does not change the 100-symbol live depth cap.
+How to refresh Liquidity for symbols outside that cap remains an open question.
 
 ------------------------------------------------------------------------
 
@@ -267,7 +287,7 @@ a cluster tab.
 
 ------------------------------------------------------------------------
 
-# 7. Liquidity Qualification
+# 7. Liquidity Filters
 
 ## 7.1 Terminology
 
@@ -290,99 +310,45 @@ MEXC fields:
 -   `amount24` = 24h turnover
 -   `holdVol` = exchange-reported holdings / OI input
 
-## 7.3 System Safety
+## 7.3 Liquidity Filter
 
-System Safety is user-configurable.
-
-Default:
-
-**\$500K+ 24h Turnover**
-
-System Safety may be enabled or disabled.
-
-When disabled, the UI must clearly warn that extremely illiquid markets
-may become visible.
-
-No hidden hard minimum may be invented during implementation.
+The user must provide a Liquidity threshold `L` before scanning. Liquidity is
+the top-10 order-book depth amount: bid depth plus ask depth, in USD. Any
+positive numeric threshold is allowed.
 
 ## 7.4 User Turnover filter
 
-User Turnover filtering is independently configurable.
-
-Default:
-
-**\$1M+**
-
-The control supports:
-
--   enable/disable
--   beginner-friendly presets
--   Custom
-
-Recommended presets:
-
--   \$500K+
--   \$1M+
--   \$5M+
--   \$10M+
--   \$50M+
--   \$100M+
--   Custom
+The user must provide a Turnover threshold `T` before scanning. Turnover is
+monetary trading value. Any positive numeric threshold is allowed.
 
 ## 7.5 User OI filter
 
-User OI filtering is independently configurable.
-
-Default:
-
-**\$1M+**
-
-The control supports:
-
--   enable/disable
--   beginner-friendly presets
--   Custom
-
-Recommended presets:
-
--   \$500K+
--   \$1M+
--   \$5M+
--   \$10M+
--   \$50M+
--   \$100M+
--   Custom
+The user must provide an Open Interest threshold `O` before scanning. Any
+positive numeric threshold is allowed.
 
 The exact monetary OI conversion must respect each instrument's contract
 specification.
 
 The raw exchange field and source must remain auditable.
 
-## 7.6 Qualification logic
+## 7.6 Qualification rule and threshold storage
 
-Default:
+All three thresholds—Liquidity `L`, Open Interest `O`, and Turnover `T`—are
+required before a scan can run. An instrument qualifies when at least one
+threshold is met:
 
-``` text
-QUALIFIED =
-    Safety Pass
-    AND
-    (Turnover Pass OR OI Pass)
-```
+`Liquidity >= L OR Open Interest >= O OR Turnover >= T`
 
-Advanced mode:
+The OR qualification rule uses the user's Liquidity, Open Interest, and
+Turnover thresholds. There are no default or pre-filled threshold values, no
+safety filter, and no other qualification rules. Presets such as `$500K+` are
+available only when explicitly selected by the user; no preset is selected on
+load. The server-side database setting row starts empty. The UI writes the
+threshold values to that setting, and both the scan and UI use those same
+values.
 
-``` text
-QUALIFIED =
-    Safety Pass
-    AND
-    (Turnover Pass AND OI Pass)
-```
-
-Thus:
-
--   System Safety is the outer floor
--   Turnover and OI qualify independently by default
--   both are not required in default OR mode
+If any threshold is blank, block the scan and show **Set all three thresholds
+to scan**.
 
 ## 7.7 Liquidity refresh
 
@@ -1532,11 +1498,54 @@ Additional controls appear under:
 
 The panel expands downward within the page.
 
-Active filters appear as compact chips.
+The Scan button occupies this row.
 
-Clear Filters is visible whenever filters are active.
 
 For loaded active data, filtering is primarily client-side.
+
+## 22.6 Scan
+
+Selecting **Scan** requests one scan for each tracked instrument and each
+timeframe: 4H, D, W, M, 3M, 6M, and 1Y.
+
+Before scanning, apply the Section 7 user-threshold qualification rule. If all
+three thresholds are blank, block the scan and show **Set at least one
+threshold to scan**.
+
+For each instrument and timeframe, use the latest completed stored candle.
+That completed candle becomes the reference candle.
+
+Scan an instrument on every timeframe for which a completed reference candle
+exists. Skip a timeframe whose reference candle is missing; do not count the
+missing reference as a scan failure. Scan the instrument on its other
+available timeframes. When a missing reference becomes available, the next
+scan picks up that instrument/timeframe automatically.
+
+Measure Age from the time price crossed either reference level.
+
+Display elapsed Age using floored values: seconds below 60 seconds, minutes
+below 60 minutes, hours below 24 hours, and days otherwise. Append `ago`
+(for example, `41s ago`, `4m ago`, `5h ago`, and `7d ago`).
+
+Scan is separate from Reconcile. It does not replace or stop the always-on
+collector.
+
+Only one scan may run at a time. Disable the Scan button while a scan is
+running. Do not retry automatically.
+
+While a scan is running, show a spinner and the label **Scanning…** on the
+disabled Scan button. Place the event counter immediately after the Scan
+button.
+
+After a successful scan, hide the result line after 10 seconds. Clear it when
+a new scan starts. Keep errors visible until the next scan.
+
+Show eight shimmering skeleton rows while initial table data is loading and
+while a scan is running. During a scan, dim existing rows beneath the skeleton.
+
+Return a per-pair result summary with the number scanned, events found, and
+failed. Continue scanning after a pair fails and report the failure. If all
+pairs fail, report an error status.
 
 ------------------------------------------------------------------------
 
@@ -1548,16 +1557,20 @@ Desktop uses an information-rich table.
 
 Final column order:
 
-1.  Symbol
-2.  Event
-3.  Timeframe
-4.  Price / Level
-5.  Distance
-6.  Liquidity
-7.  OI
-8.  Turnover
-9.  Age
-10. Status
+1.  # (row number, no sorting)
+2.  Symbol
+3.  Event
+4.  Timeframe
+5.  Price / Level
+6.  Distance
+7.  Liquidity
+8.  OI
+9.  Turnover
+10. Age
+11. Status
+
+The row number is narrow, right-aligned, and counts the currently displayed
+filtered and sorted rows from 1 to N.
 
 ## 23.2 Symbol
 
@@ -1568,17 +1581,18 @@ Show:
 
 ## 23.3 Event
 
-Show:
+Show the latest event for each instrument and timeframe using text as well as
+an icon. A live cross displays `High Crossed` or `Low Crossed` until the HTF
+candle closes. If both sides cross in one candle, display the most recently
+detected cross. At close, display `High Break`, `High Sweep`, `Low Break`, or
+`Low Sweep` according to the close relative to the crossed level. Keep that
+outcome visible until the next cross for the same instrument and timeframe.
 
--   icon
--   text
-
-Examples:
-
--   `↑ High Break`
--   `↓ Low Break`
-
-Icons must not be the only semantic signal.
+Use the previous completed candle's High or Low as the reference level. Include
+all seven canonical timeframes: 4H, D, W, M, 3M, 6M, and 1Y. Status shows
+`Above` or `Below` from the live price relative to the reference level while
+the event is active, then from the closing price after resolution. Age is
+measured from the cross detection time, including after the outcome is final.
 
 ## 23.4 Timeframe
 
@@ -1611,17 +1625,14 @@ Absolute distance is available in the drawer.
 
 ## 23.7 Liquidity / OI / Turnover
 
-All important metrics remain in the desktop table.
+Each Liquidity, OI, and Turnover cell shows only a direction arrow and the
+percentage change from that event's initial value, updated live. Do not show
+initial or current metric values in these cells. Use a dash with no arrow or
+percentage for Liquidity until live depth first arrives during the event; that
+first live value becomes its fixed baseline.
 
-On smaller screens they are condensed.
-
-Use compact number formatting:
-
--   K
--   M
--   B
-
-Exact values remain available in details.
+Keep metric sorting on the existing column sort interaction. Exact initial and
+current values, with their noted-at times, are available in the event drawer.
 
 ## 23.8 Age
 
@@ -1631,6 +1642,8 @@ Display relative age:
 -   `4m`
 -   `2h`
 
+For a completed candle, show elapsed time since completion (for example, `2h ago`).
+
 Update periodically, not every second.
 
 ## 23.9 Status
@@ -1639,6 +1652,8 @@ Show:
 
 -   status dot
 -   text
+
+Show `Completed` for each row.
 
 Do not rely on color alone.
 
@@ -1796,7 +1811,30 @@ Possible information:
 -   freshness
 -   recovery/degraded state
 
-## 26.7 Navigation
+For each of Liquidity, OI, and Turnover, show the initial value, current value,
+and noted-at time of the initial value. Until depth first arrives during the
+event, show the Liquidity initial value as **threshold (no live depth yet)**,
+noted at event creation. When live depth arrives, replace that placeholder with
+the first live depth baseline and its arrival time. If it never arrives before
+expiry, keep the placeholder. Ignore depth that arrives after expiry.
+
+Show increases with a green arrow and decreases with a red arrow. Show a grey
+arrow when the absolute percentage change is less than 0.5%. If the initial
+value is zero, show a dash instead of a percentage. For an expired event, freeze
+the last value observed before expiry as the current value and label it **at
+expiry**.
+
+Store noted-at times in UTC. Display them in the viewer's local time as
+`YYYY-MM-DD HH:mm` with a timezone label.
+
+## 26.7 Initial metric trend open questions
+
+-   What should happen if OI or Turnover is unavailable when an event is
+    created?
+-   How should current values and trends behave when a live metric becomes
+    missing or stale?
+
+## 26.8 Navigation
 
 Provide:
 
@@ -2142,18 +2180,16 @@ Avoid forcing users to understand technical infrastructure.
 
 # 36. Canonical Default Configuration
 
-The following are the primary MVP defaults.
+The following are primary MVP behaviors.
 
-  Parameter                             Default
+  Parameter                             Behavior
   ------------------------------------- ------------------------------------------
-  System Safety                         Enabled
-  System Safety threshold               \$500K+ 24h Turnover
-  User Turnover filter                  Enabled
-  User Turnover threshold               \$1M+
-  User OI filter                        Enabled
-  User OI threshold                     \$1M+
-  Liquidity qualification               OR
-  Default liquidity ranking             Highest Turnover
+  Qualification                         Liquidity >= L OR OI >= O OR Turnover >= T
+  Threshold values                      User-entered only; start blank; no pre-fill
+  Blank thresholds                      Ignored
+  All thresholds blank                  Block scan and show “Set at least one threshold to scan”
+  Threshold storage                     Server-side database setting shared by UI and scan
+  Default table sort                    Scanner Relevance
   Liquidity qualification refresh       5 minutes
   Depth levels                          10
   Max depth symbols                     100
@@ -2398,12 +2434,11 @@ Tool #1 is implementation-complete when all of the following are true.
 -   [ ] Volume is represented as contracts.
 -   [ ] Turnover is represented as monetary value.
 -   [ ] OI uses the normalized OI abstraction.
--   [ ] System Safety defaults to \$500K and is configurable.
--   [ ] Turnover defaults to \$1M and is configurable.
--   [ ] OI defaults to \$1M and is configurable.
--   [ ] Safety/Turnover/OI can be enabled/disabled as defined.
--   [ ] OR mode is the default.
--   [ ] AND mode is supported.
+-   [ ] Qualification uses only user-entered Liquidity, OI, and Turnover thresholds with OR logic; blank thresholds are ignored.
+-   [ ] Threshold inputs have no pre-filled values; any positive numeric value is allowed.
+-   [ ] If all thresholds are blank, block Scan and show “Set at least one threshold to scan”.
+-   [ ] Thresholds are stored server-side and shared by the scan and UI.
+-   [ ] Missing timeframe references are skipped without failure; available timeframe pairs still scan.
 -   [ ] Liquidity changes do not delete events.
 -   [ ] Highest Turnover is the default liquidity ranking.
 
@@ -2665,13 +2700,11 @@ FastAPI / Collector / Scanner
 
 -   Turnover is primary monetary liquidity metric.
 -   Volume means contracts.
--   System Safety is configurable.
--   System Safety default is \$500K.
--   User Turnover default is \$1M.
--   User OI default is \$1M.
--   Safety, Turnover and OI are configurable independently.
--   Default qualification is `Safety AND (Turnover OR OI)`.
--   Advanced qualification is `Safety AND (Turnover AND OI)`.
+-   Liquidity filter is configurable.
+-   Qualification uses user-entered Liquidity, OI, and Turnover thresholds with OR logic; blank values are ignored.
+-   Thresholds are stored server-side, start blank, and are shared by the UI and scan.
+-   An all-blank threshold set blocks Scan with “Set at least one threshold to scan”.
+-   Missing timeframe references are skipped, not failed, and are picked up on a later scan.
 -   Highest Turnover is default liquidity ranking.
 -   Liquidity refresh requirement is 5 minutes.
 

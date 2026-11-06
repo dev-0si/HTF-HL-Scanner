@@ -129,12 +129,13 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
       ? `$${formatPrice(event.referenceLevel)}`
       : '—';
 
-  const statusText =
-    event.status === 'pending'
-      ? 'LIVE / AWAITING CLOSE'
-      : event.status === 'stale'
-      ? 'STALE'
-      : event.eventType ?? '-';
+  const statusText = 'Completed';
+  const outcomeLabels: Record<string, string> = {
+    'HIGH BREAK': 'High Break',
+    'HIGH SWEEP': 'High Sweep',
+    'LOW BREAK': 'Low Break',
+    'LOW SWEEP': 'Low Sweep',
+  };
 
   return (
     <>
@@ -171,7 +172,7 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5 text-xs text-[#38BDF8] font-mono-nums font-medium">
-              <span>{event.eventType ?? '-'}</span>
+              <span>{event.latestEventOutcome ? outcomeLabels[event.latestEventOutcome] ?? '—' : '—'}</span>
               <span className="text-[#8d90a0]">·</span>
               <span>{event.timeframe}</span>
               <span className="text-[#8d90a0]">·</span>
