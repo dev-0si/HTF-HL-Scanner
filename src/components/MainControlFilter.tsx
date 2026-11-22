@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
   ScannerFilterState,
   Timeframe,
@@ -8,7 +8,6 @@ import {
   TURNOVER_PRESETS,
   OI_PRESETS,
   PRESET_THRESHOLD_VALUES,
-  DataQualityState,
 } from '../types/scanner';
 import { saveTimeframe } from '../services/scannerFilterService';
 import {
@@ -17,7 +16,6 @@ import {
   ChevronUp,
   RefreshCw,
   Sliders,
-  Check,
   Database,
   Layers,
 } from 'lucide-react';
@@ -25,34 +23,18 @@ import {
 interface MainControlFilterProps {
   filters: ScannerFilterState;
   onChangeFilter: (updated: Partial<ScannerFilterState>) => void;
-  onRefreshReconcile: () => void;
-  isReconciling?: boolean;
+  onRefresh: () => void;
+  isRefreshing?: boolean;
 }
 
 export const MainControlFilter: React.FC<MainControlFilterProps> = ({
   filters,
   onChangeFilter,
-  onRefreshReconcile,
-  isReconciling = false,
+  onRefresh,
+  isRefreshing = false,
 }) => {
   const [isMoreFiltersOpen, setIsMoreFiltersOpen] = useState(false);
   const [filtersLocked, setFiltersLocked] = useState(false);
-  const [showQualityMenu, setShowQualityMenu] = useState(false);
-  const [hoveredQualityState, setHoveredQualityState] = useState<DataQualityState | null>(null);
-  const qualityMenuRef = useRef<HTMLDivElement>(null);
-
-  // Close quality menu on outside click
-  useEffect(() => {
-    if (!showQualityMenu) return;
-    const handleClickOutside = (e: MouseEvent) => {
-      if (qualityMenuRef.current && !qualityMenuRef.current.contains(e.target as Node)) {
-        setShowQualityMenu(false);
-        setHoveredQualityState(null);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [showQualityMenu]);
 
   // Timeframes: All + 7 Canonical HTFs
   const timeframes: (Timeframe | 'ALL')[] = ['ALL', ...CANONICAL_TIMEFRAMES];
@@ -71,54 +53,6 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
     { id: 'Low', label: 'Low' },
   ];
 
-  // Data quality indicator states per design.md Section 19 & PRD 14.3, 28
-  const dataQualityStates: {
-    id: DataQualityState;
-    label: string;
-    dotColor: string;
-    textColor: string;
-    description: string;
-  }[] = [
-    {
-      id: 'FRESH',
-      label: 'FRESH',
-      dotColor: 'bg-[#10B981]',
-      textColor: 'text-[#34D399]',
-      description: 'Feeds and calculations are live and current.',
-    },
-    {
-      id: 'STALE',
-      label: 'STALE',
-      dotColor: 'bg-[#F59E0B]',
-      textColor: 'text-[#fbbf24]',
-      description: 'Exceeded freshness threshold. Values may lag current market.',
-    },
-    {
-      id: 'RECOVERING',
-      label: 'RECOVERING',
-      dotColor: 'bg-[#38BDF8]',
-      textColor: 'text-[#38BDF8]',
-      description: 'Restoring live feeds and reconciling missed data.',
-    },
-    {
-      id: 'DISCONNECTED',
-      label: 'DISCONNECTED',
-      dotColor: 'bg-[#EF4444]',
-      textColor: 'text-[#F87171]',
-      description: 'Market feed connection lost. Updates paused.',
-    },
-    {
-      id: 'INVALID',
-      label: 'INVALID',
-      dotColor: 'bg-[#DC2626]',
-      textColor: 'text-[#EF4444]',
-      description: 'Failed integrity check; data cannot be relied upon.',
-    },
-  ];
-
-  const currentQuality =
-    dataQualityStates.find((q) => q.id === filters.dataQuality) || dataQualityStates[0];
-
   const handleTimeframeChange = (tf: Timeframe | 'ALL') => {
     saveTimeframe(tf);
     onChangeFilter({ timeframe: tf });
@@ -126,7 +60,6 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
 
   // Count active non-default items in More Filters to badge the trigger
   let moreFiltersActiveCount = 0;
-  if (!filters.liquidityEnabled || filters.liquidityPreset !== '$500K+') moreFiltersActiveCount++;
   if (!filters.turnoverEnabled || filters.turnoverPreset !== '$1M+') moreFiltersActiveCount++;
   if (!filters.oiEnabled || filters.oiPreset !== '$1M+') moreFiltersActiveCount++;
 
@@ -224,7 +157,7 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
           </div>
         </div>
 
-        {/* Right cluster: More Filters, Result count, Refresh/Reconcile, Data Quality */}
+        {/* Right cluster: More Filters, Result count, Refresh/Reconcile */}
         <div className="flex flex-wrap items-center justify-start gap-2 lg:gap-2.5">
           {/* More Filters Toggle */}
           <button
@@ -241,7 +174,7 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
                 ? 'bg-[#14335E] text-[#38BDF8] border-[#2A4B7C]'
                 : 'bg-[#0F284B] text-[#c3c6d7] border-[#1E3A63] hover:text-white'
             }`}
-            title="Toggle independent Liquidity, Turnover and OI filters"
+            title="Toggle Turnover and OI filters"
           >
             <Sliders className="w-3.5 h-3.5" />
             <span>More Filters</span>
@@ -257,100 +190,20 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
             )}
           </button>
 
-          {/* Manual Refresh / Reconciliation Button per PRD 22.3 & design.md 10.6 */}
+          {/* Manual Status Refresh */}
           <button
             type="button"
-            onClick={onRefreshReconcile}
-            disabled={isReconciling}
+            onClick={onRefresh}
+            disabled={isRefreshing}
             className={`flex items-center gap-1 px-2 py-1 rounded bg-[#0F284B] border border-[#1E3A63] hover:border-[#2A4B7C] text-[#c3c6d7] hover:text-white transition-colors cursor-pointer disabled:opacity-50`}
-            title="Manual refresh / reconciliation"
+            title="Refresh table and Status"
           >
             <RefreshCw
-              className={`w-3.5 h-3.5 text-[#38BDF8] ${isReconciling ? 'animate-spin' : ''}`}
+              className={`w-3.5 h-3.5 text-[#38BDF8] ${isRefreshing ? 'animate-spin' : ''}`}
             />
-            <span className="hidden sm:inline text-xs">Reconcile</span>
+            <span className="hidden sm:inline text-xs">Refresh</span>
           </button>
 
-          {/* Data Quality Indicator per PRD 22.3, 28 & design.md Section 19 */}
-          <div className="relative" ref={qualityMenuRef}>
-            <button
-              type="button"
-              onClick={() => setShowQualityMenu((prev) => !prev)}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#0F284B] border border-[#1E3A63] hover:border-[#2A4B7C] cursor-pointer transition-colors"
-              title="Data Quality State (click to preview/switch all 5 states)"
-            >
-              <span className={`w-2 h-2 rounded-full ${currentQuality.dotColor}`} />
-              <span className={`font-semibold tracking-wider text-[11px] font-mono-nums ${currentQuality.textColor}`}>
-                {currentQuality.label}
-              </span>
-              <ChevronDown className="w-3 h-3 text-[#8d90a0]" />
-            </button>
-
-            {/* Dropdown Menu to preview/switch each of the 5 Data Quality States */}
-            {showQualityMenu && (
-              <div className="absolute right-0 top-full mt-1 w-64 bg-[#08162B] border border-[#2A4B7C] rounded shadow-2xl p-1.5 z-40 animate-in fade-in duration-100">
-                <div className="px-2 py-1 text-[10px] font-semibold text-[#8d90a0] border-b border-[#1E3A63] uppercase tracking-wider flex items-center justify-between">
-                  <span>Data Quality (5 States)</span>
-                  <span className="text-[9px] text-[#38BDF8] font-mono-nums">Dev Preview</span>
-                </div>
-
-                <div className="py-1 space-y-0.5">
-                  {dataQualityStates.map((state) => {
-                    const isSelected = filters.dataQuality === state.id;
-                    const isHovered = hoveredQualityState === state.id;
-                    return (
-                      <button
-                        key={state.id}
-                        type="button"
-                        onClick={() => {
-                          onChangeFilter({ dataQuality: state.id });
-                          setShowQualityMenu(false);
-                          setHoveredQualityState(null);
-                        }}
-                        onMouseEnter={() => setHoveredQualityState(state.id)}
-                        onMouseLeave={() => setHoveredQualityState(null)}
-                        className={`w-full flex items-center justify-between px-2 py-1.5 text-xs rounded text-left transition-colors cursor-pointer ${
-                          isSelected
-                            ? 'bg-[#14335E] text-white font-semibold'
-                            : isHovered
-                            ? 'bg-[#0F284B] text-white'
-                            : 'text-[#c3c6d7] hover:bg-[#0F284B] hover:text-white'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <span className={`w-2 h-2 rounded-full ${state.dotColor}`} />
-                          <span className={`font-mono-nums ${state.textColor} font-medium text-[11px]`}>
-                            {state.label}
-                          </span>
-                        </div>
-                        {isSelected && <Check className="w-3.5 h-3.5 text-[#38BDF8]" />}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {(() => {
-                  const activeDisplayState =
-                    dataQualityStates.find(
-                      (s) => s.id === (hoveredQualityState || filters.dataQuality)
-                    ) || currentQuality;
-                  return (
-                    <div className="mt-1 pt-1.5 px-2 pb-1.5 border-t border-[#1E3A63] bg-[#050f1d] rounded text-[11px]">
-                      <div className="flex items-center gap-1.5 font-medium mb-0.5">
-                        <span className={`w-1.5 h-1.5 rounded-full ${activeDisplayState.dotColor}`} />
-                        <span className={`text-[11px] font-semibold ${activeDisplayState.textColor}`}>
-                          {activeDisplayState.label}
-                        </span>
-                      </div>
-                      <p className="text-[#a0a5b8] text-[11px] leading-snug">
-                        {activeDisplayState.description}
-                      </p>
-                    </div>
-                  );
-                })()}
-              </div>
-            )}
-          </div>
         </div>
       </div>
 
@@ -359,69 +212,7 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
       {/* ============================================================== */}
       {isMoreFiltersOpen && (
         <div className="px-3 sm:px-4 py-3 bg-[#071324] border-t border-[#1E3A63] space-y-3 animate-in slide-in-from-top-1 duration-150">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {/* Column 1: Liquidity Filter (PRD Section 7.3) */}
-            <div className="bg-[#0A1A31] border border-[#1E3A63] rounded p-2.5 flex flex-col justify-between gap-2">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5">
-                  <Database className="w-4 h-4 text-[#38BDF8]" />
-                  <span className="font-semibold text-white text-xs">Liquidity Filter</span>
-                </div>
-
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    disabled={filtersLocked}
-                    checked={filters.liquidityEnabled}
-                    onChange={(e) => onChangeFilter({ liquidityEnabled: e.target.checked })}
-                    className="w-3.5 h-3.5 rounded accent-[#2563eb] cursor-pointer"
-                  />
-                  <span className="text-[11px] text-[#c3c6d7]">
-                    {filters.liquidityEnabled ? 'Enabled' : 'Disabled'}
-                  </span>
-                </label>
-              </div>
-
-              <div className="pt-1 border-t border-[#1E3A63]/60 space-y-2">
-                <div className="flex flex-wrap items-center gap-1">
-                  {TURNOVER_PRESETS.map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      disabled={filtersLocked || !filters.liquidityEnabled}
-                      onClick={() => onChangeFilter({
-                        liquidityPreset: preset,
-                        liquidityThreshold: PRESET_THRESHOLD_VALUES[preset] ?? filters.liquidityThreshold,
-                      })}
-                      className={`px-2 py-1 rounded text-[11px] font-mono-nums transition-colors cursor-pointer ${
-                        !filters.liquidityEnabled
-                          ? 'opacity-40 cursor-not-allowed bg-[#0F284B] text-[#8d90a0]'
-                          : filters.liquidityPreset === preset
-                          ? 'bg-[#2563eb] text-white font-semibold'
-                          : 'bg-[#0F284B] text-[#c3c6d7] hover:bg-[#14335E]'
-                      }`}
-                    >
-                      {preset}
-                    </button>
-                  ))}
-                </div>
-
-                {filters.liquidityPreset === 'Custom' && filters.liquidityEnabled && (
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] text-[#8d90a0]">$</span>
-                    <input
-                      type="number"
-                      disabled={filtersLocked}
-                      value={filters.liquidityCustom || ''}
-                      onChange={(e) => onChangeFilter({ liquidityCustom: e.target.value === '' ? 0 : Math.max(0, Number(e.target.value)) })}
-                      className="w-full bg-[#0F284B] border border-[#1E3A63] rounded px-2 py-1 text-xs text-white font-mono-nums outline-none"
-                      placeholder="Enter threshold"
-                    />
-                  </div>
-                )}
-              </div>
-            </div>
-
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {/* Column 2: Turnover Filter (PRD Section 7.4) */}
             <div className="bg-[#0A1A31] border border-[#1E3A63] rounded p-2.5 flex flex-col justify-between gap-2">
               <div className="flex items-center justify-between">

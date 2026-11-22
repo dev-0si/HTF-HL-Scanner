@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { formatEventAge } from '../events/ageFormat.ts';
 import {
   HTFEvent,
   ScannerFilterState,
@@ -15,6 +16,7 @@ import {
 import {
   normalizeServerEvents,
   reduceLiveEvents,
+  reduceLiveEventUpdates,
   ScannerEventMessage,
 } from './liveEventState';
 import {
@@ -27,6 +29,7 @@ import {
 interface ScannerStoreState {
   // Core scanner state
   events: HTFEvent[];
+  eventOrderVersion: number;
   isInitialDataLoaded: boolean;
   clusters: LiveCluster[];
   clusterCount: number;
@@ -41,9 +44,11 @@ interface ScannerStoreState {
   setEvents: (events: HTFEvent[]) => void;
   setLiveEvents: (events: unknown) => void;
   applyLiveEventMessage: (message: ScannerEventMessage) => void;
+  queueLiveEventUpdate: (message: ScannerEventMessage) => void;
   setLiveClusters: (clusters: unknown) => void;
   applyLiveClusterMessage: (message: LiveClusterMessage) => void;
   startClusterFeed: () => void;
+  startLivePriceFeed: () => void;
   updateFilter: (updated: Partial<ScannerFilterState>) => void;
   loadThresholdSettings: () => Promise<void>;
   resetFilters: () => void;
@@ -53,10 +58,92 @@ interface ScannerStoreState {
   closeDrawer: () => void;
   togglePin: (eventId: string, e?: React.MouseEvent) => void;
   updateRelativeTimes: () => void;
-  runSimulatedTick: () => void;
 }
 
 let liveFeedStarted = false;
+let livePriceSocket: WebSocket | null = null;
+let livePriceFeedStopAt = 0;
+let livePriceFeedStopTimer: number | null = null;
+let livePriceVisibilityHandler: (() => void) | null = null;
+let livePriceSocketOpenCount = 0;
+let livePriceSocketReconnectCount = 0;
+let livePriceSocketCloseCount = 0;
+let priceDiagReceivedCount = 0;
+let priceDiagReceivedLastLoggedAt = 0;
+const pendingLiveEventUpdates = new Map<string, ScannerEventMessage>();
+let liveEventFlushTimer: number | null = null;
+let liveEventMetricsTimer: number | null = null;
+let liveEventMessagesReceived = 0;
+let liveEventFlushes = 0;
+let liveEventFlushDurationMs = 0;
+let priceDiagLastMessageAt: string | null = null;
+let priceDiagFirstMessageLogged = false;
+const priceDiagMessageTypeCounts = new Map<string, number>();
+const priceDiagMessageTypeLastLoggedAt = new Map<string, number>();
+
+function logPriceDiagClientMessageType(type: string): void {
+  const nowMs = Date.now();
+  const count = (priceDiagMessageTypeCounts.get(type) ?? 0) + 1;
+  priceDiagMessageTypeCounts.set(type, count);
+  if (nowMs - (priceDiagMessageTypeLastLoggedAt.get(type) ?? 0) >= 5000) {
+    console.log(`[PriceDiag] client_message_type type=${type} count_5s=${count}`);
+    priceDiagMessageTypeCounts.set(type, 0);
+    priceDiagMessageTypeLastLoggedAt.set(type, nowMs);
+  }
+}
+
+function closeLivePriceSocket(): void {
+  if (!livePriceSocket) return;
+  const socket = livePriceSocket;
+  livePriceSocket = null;
+  socket.close();
+}
+
+function stopLivePriceFeed(): void {
+  livePriceFeedStopAt = 0;
+  if (livePriceFeedStopTimer !== null) {
+    window.clearTimeout(livePriceFeedStopTimer);
+    livePriceFeedStopTimer = null;
+  }
+  if (livePriceVisibilityHandler) {
+    document.removeEventListener('visibilitychange', livePriceVisibilityHandler);
+    livePriceVisibilityHandler = null;
+  }
+  closeLivePriceSocket();
+}
+
+function connectLivePriceSocket(get: () => ScannerStoreState): void {
+  if (typeof window === 'undefined' || document.hidden || Date.now() >= livePriceFeedStopAt || livePriceSocket) return;
+  const socketUrl = new URL('/api/v1/ws', window.location.href);
+  socketUrl.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const socket = new WebSocket(socketUrl);
+  livePriceSocket = socket;
+  priceDiagFirstMessageLogged = false;
+  socket.addEventListener('open', () => {
+    if (livePriceSocketOpenCount > 0) livePriceSocketReconnectCount += 1;
+    livePriceSocketOpenCount += 1;
+    console.warn(`[PriceDiag] client_ws_open url=${socket.url} readyState=${socket.readyState} open_count=${livePriceSocketOpenCount} reconnect_count=${livePriceSocketReconnectCount} at=${new Date().toISOString()}`);
+  });
+  socket.addEventListener('message', (event) => {
+    if (!priceDiagFirstMessageLogged) { priceDiagFirstMessageLogged = true; console.log(`[PriceDiag] client_ws_first_message_after_open dataType=${typeof event.data} at=${new Date().toISOString()}`); }
+    try {
+      const message = JSON.parse(String(event.data)) as Record<string, unknown>;
+      logPriceDiagClientMessageType(typeof message.type === 'string' ? message.type : 'unknown');
+      if (message.type !== 'EVENT_UPDATED' || typeof message.payload !== 'object' || message.payload === null || Array.isArray(message.payload)) return;
+      priceDiagReceivedCount += 1; priceDiagLastMessageAt = new Date().toISOString(); if (Date.now() - priceDiagReceivedLastLoggedAt >= 5000) { priceDiagReceivedLastLoggedAt = Date.now(); console.log(`[PriceDiag] client_event_updated_received count=${priceDiagReceivedCount} last_message_at=${priceDiagLastMessageAt}`); }
+      get().queueLiveEventUpdate({ type: 'EVENT_UPDATED', payload: message.payload as Record<string, unknown> });
+    } catch {
+      logPriceDiagClientMessageType('invalid_json');
+      // Ignore malformed or unrelated WebSocket messages.
+    }
+  });
+  socket.addEventListener('close', (event) => {
+    livePriceSocketCloseCount += 1;
+    console.warn(`[PriceDiag] client_ws_close code=${event.code} reason=${event.reason} wasClean=${event.wasClean} open_count=${livePriceSocketOpenCount} reconnect_count=${livePriceSocketReconnectCount} close_count=${livePriceSocketCloseCount} at=${new Date().toISOString()}`);
+    if (livePriceSocket === socket) livePriceSocket = null;
+  });
+  socket.addEventListener('error', () => { console.warn(`[PriceDiag] client_ws_error url=${socket.url} readyState=${socket.readyState} at=${new Date().toISOString()}`); socket.close(); });
+}
 
 function getThresholdValue(enabled: boolean, preset: string, custom: number, defaultThreshold: number): number | null {
   if (!enabled) return null;
@@ -66,6 +153,7 @@ function getThresholdValue(enabled: boolean, preset: string, custom: number, def
 
 export const useScannerStore = create<ScannerStoreState>((set, get) => ({
   events: [],
+  eventOrderVersion: 0,
   isInitialDataLoaded: false,
   clusters: [],
   clusterCount: 0,
@@ -76,12 +164,42 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
   selectedEventId: null,
   isDrawerOpen: false,
 
-  setEvents: (events) => set({ events }),
+  setEvents: (events) => set((state) => ({ events, eventOrderVersion: state.eventOrderVersion + 1 })),
 
-  setLiveEvents: (events) => set({ events: normalizeServerEvents(events) }),
+  setLiveEvents: (events) => set((state) => ({ events: normalizeServerEvents(events), eventOrderVersion: state.eventOrderVersion + 1 })),
 
   applyLiveEventMessage: (message) => {
-    set({ events: reduceLiveEvents(get().events, message) });
+    const events = reduceLiveEvents(get().events, message);
+    set((state) => ({ events, ...(message.type !== 'EVENT_UPDATED' ? { eventOrderVersion: state.eventOrderVersion + 1 } : {}) }));
+  },
+
+  queueLiveEventUpdate: (message) => {
+    const eventId = typeof message.payload.event_id === 'string' ? message.payload.event_id : null;
+    if (message.type !== 'EVENT_UPDATED' || !eventId) return;
+    pendingLiveEventUpdates.set(eventId, message);
+    liveEventMessagesReceived += 1;
+    if (liveEventFlushTimer === null) {
+      liveEventFlushTimer = window.setInterval(() => {
+        if (pendingLiveEventUpdates.size === 0) return;
+        const batch = Array.from(pendingLiveEventUpdates.values());
+        pendingLiveEventUpdates.clear();
+        const startedAt = Date.now();
+        const currentEvents = get().events;
+        const nextEvents = reduceLiveEventUpdates(currentEvents, batch);
+        if (nextEvents !== currentEvents) set({ events: nextEvents });
+        liveEventFlushDurationMs += Date.now() - startedAt;
+        liveEventFlushes += 1;
+      }, 250);
+    }
+    if (liveEventMetricsTimer === null) {
+      liveEventMetricsTimer = window.setInterval(() => {
+        const averageFlushMs = liveEventFlushes > 0 ? liveEventFlushDurationMs / liveEventFlushes : 0;
+        console.info(`[Scanner] live_update_batch messages_received=${liveEventMessagesReceived} flushes=${liveEventFlushes} avg_flush_ms=${averageFlushMs.toFixed(2)}`);
+        liveEventMessagesReceived = 0;
+        liveEventFlushes = 0;
+        liveEventFlushDurationMs = 0;
+      }, 5000);
+    }
   },
 
   setLiveClusters: (clusters) => {
@@ -98,17 +216,39 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
     if (liveFeedStarted || typeof window === 'undefined') return;
     liveFeedStarted = true;
 
+    const startedAt = Date.now();
+    console.info('[Scanner] state_load_start', { url: '/api/v1/scanner/state', status: 'pending', count: get().events.length });
     void fetch('/api/v1/scanner/state')
       .then(async (response) => {
-        if (!response.ok) return;
+        if (!response.ok) {
+          console.error('[Scanner] state_load_error', { status: response.status, count: get().events.length, durationMs: Date.now() - startedAt });
+          return;
+        }
         const state = (await response.json()) as { events?: unknown; clusters?: unknown };
         get().setLiveEvents(state.events);
         get().setLiveClusters(state.clusters);
+        console.info('[Scanner] state_load_end', { status: response.status, count: get().events.length, durationMs: Date.now() - startedAt });
       })
-      .catch(() => undefined)
+      .catch((error) => {
+        console.error('[Scanner] state_load_error', { status: null, count: get().events.length, durationMs: Date.now() - startedAt, error: error instanceof Error ? error.message : String(error) });
+      })
       .finally(() => {
         set({ isInitialDataLoaded: true });
       });
+  },
+
+  startLivePriceFeed: () => {
+    if (typeof window === 'undefined') return;
+    if (livePriceVisibilityHandler && Date.now() < livePriceFeedStopAt) return;
+    stopLivePriceFeed();
+    livePriceFeedStopAt = Date.now() + 30 * 60 * 1000;
+    livePriceFeedStopTimer = window.setTimeout(stopLivePriceFeed, 30 * 60 * 1000);
+    livePriceVisibilityHandler = () => {
+      if (document.hidden) closeLivePriceSocket();
+      else connectLivePriceSocket(get);
+    };
+    document.addEventListener('visibilitychange', livePriceVisibilityHandler);
+    connectLivePriceSocket(get);
   },
 
   loadThresholdSettings: async () => {
@@ -119,10 +259,6 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
       set({
         filters: {
           ...current,
-          liquidityEnabled: settings.liquidityThreshold !== null,
-          liquidityThreshold: settings.liquidityThreshold ?? 0,
-          liquidityPreset: 'Custom',
-          liquidityCustom: settings.liquidityThreshold ?? 0,
           oiEnabled: settings.oiThreshold !== null,
           oiThreshold: settings.oiThreshold ?? 0,
           oiPreset: 'Custom',
@@ -149,13 +285,11 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
       filters: nextFilters,
     });
     const thresholdKeys = [
-      'liquidityEnabled', 'liquidityPreset', 'liquidityCustom', 'liquidityThreshold',
       'oiEnabled', 'oiPreset', 'oiCustom', 'oiThreshold',
       'turnoverEnabled', 'turnoverPreset', 'turnoverCustom', 'turnoverThreshold',
     ];
     if (get().thresholdSettingsLoaded && thresholdKeys.some((key) => key in updated)) {
       saveThresholdSettings({
-        liquidityThreshold: getThresholdValue(nextFilters.liquidityEnabled, nextFilters.liquidityPreset, nextFilters.liquidityCustom, nextFilters.liquidityThreshold),
         oiThreshold: getThresholdValue(nextFilters.oiEnabled, nextFilters.oiPreset, nextFilters.oiCustom, nextFilters.oiThreshold),
         turnoverThreshold: getThresholdValue(nextFilters.turnoverEnabled, nextFilters.turnoverPreset, nextFilters.turnoverCustom, nextFilters.turnoverThreshold),
       });
@@ -164,17 +298,15 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
 
   resetFilters: () => {
     saveTimeframe('ALL');
-    const currentQuality = get().filters.dataQuality;
     const nextFilters: ScannerFilterState = {
       ...DEFAULT_FILTERS,
       timeframe: 'ALL',
-      dataQuality: currentQuality,
     };
     set({
       filters: nextFilters,
     });
     if (get().thresholdSettingsLoaded) {
-      saveThresholdSettings({ liquidityThreshold: null, oiThreshold: null, turnoverThreshold: null });
+      saveThresholdSettings({ oiThreshold: null, turnoverThreshold: null });
     }
   },
 
@@ -221,33 +353,27 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
       events: state.events.map((evt) =>
         evt.id === eventId ? { ...evt, isPinned: !evt.isPinned } : evt
       ),
+      eventOrderVersion: state.eventOrderVersion + 1,
     }));
   },
 
   updateRelativeTimes: () => {
     set((state) => ({
       events: state.events.map((evt) => {
-        const msElapsed = Date.now() - new Date(evt.timestamp).getTime();
-        const seconds = Math.floor(msElapsed / 1000);
-        let rel = `${seconds}s`;
-        if (seconds >= 3600) {
-          rel = `${Math.floor(seconds / 3600)}h`;
-        } else if (seconds >= 60) {
-          rel = `${Math.floor(seconds / 60)}m`;
-        }
+        const seconds = Math.floor((Date.now() - new Date(evt.timestamp).getTime()) / 1000);
         return {
           ...evt,
-          relativeTime: rel,
+          relativeTime: formatEventAge(evt.timestamp),
           isNewArrival: seconds < 6 ? evt.isNewArrival : false,
         };
       }),
     }));
   },
 
-  runSimulatedTick: () => undefined,
 }));
 
 if (typeof window !== 'undefined') {
   useScannerStore.getState().startClusterFeed();
+  useScannerStore.getState().startLivePriceFeed();
 }
 

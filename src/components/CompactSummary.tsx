@@ -25,11 +25,11 @@ export const CompactSummary: React.FC<CompactSummaryProps> = ({ metrics }) => {
                 {metrics.activeEventsCount}
               </span>
               <span className="text-[#8d90a0] text-[10px]">·</span>
-              <span className="text-[#34D399] font-medium text-[11px]" title="High breaks & sweeps">
+              <span className="text-[#34D399] font-medium text-[11px]" title="High levels crossed">
                 {metrics.highBreaksCount} High
               </span>
               <span className="text-[#8d90a0] text-[10px]">·</span>
-              <span className="text-[#F87171] font-medium text-[11px]" title="Low breaks & sweeps">
+              <span className="text-[#F87171] font-medium text-[11px]" title="Low levels crossed">
                 {metrics.lowBreaksCount} Low
               </span>
             </div>

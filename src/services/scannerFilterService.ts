@@ -10,7 +10,6 @@ import {
 const TIMEFRAME_STORAGE_KEY = 'htf_scanner_timeframe';
 
 export interface ServerThresholdSettings {
-  liquidityThreshold: number | null;
   oiThreshold: number | null;
   turnoverThreshold: number | null;
 }
@@ -65,11 +64,6 @@ const DEFAULT_FILTERS_BASE: ScannerFilterState = {
   market: 'ALL',
   eventType: 'ALL',
   searchQuery: '',
-  liquidityEnabled: false,
-  liquidityThreshold: 0,
-  liquidityPreset: 'Custom',
-  liquidityCustom: 0,
-
   turnoverEnabled: false,
   turnoverThreshold: 0,
   turnoverPreset: 'Custom',
@@ -80,13 +74,11 @@ const DEFAULT_FILTERS_BASE: ScannerFilterState = {
   oiPreset: 'Custom',
   oiCustom: 0,
 
-  dataQuality: 'FRESH',
   showPinnedOnly: false,
 };
 
 export const DEFAULT_FILTERS: ScannerFilterState = {
   ...DEFAULT_FILTERS_BASE,
-  dataQuality: 'FRESH',
 };
 
 export function filterAndSortEvents(
@@ -116,15 +108,11 @@ export function filterAndSortEvents(
     // 3. Event Type Buttons: All / High / Low
     if (filters.eventType === 'High') {
       const isHigh =
-        evt.referenceType === 'HIGH' ||
-        evt.eventType === 'HIGH BREAK' ||
-        evt.eventType === 'HIGH SWEEP';
+        evt.referenceType === 'HIGH';
       if (!isHigh) return false;
     } else if (filters.eventType === 'Low') {
       const isLow =
-        evt.referenceType === 'LOW' ||
-        evt.eventType === 'LOW BREAK' ||
-        evt.eventType === 'LOW SWEEP';
+        evt.referenceType === 'LOW';
       if (!isLow) return false;
     }
 
@@ -138,18 +126,9 @@ export function filterAndSortEvents(
       return false;
     }
 
-    // 6. Independent Liquidity, Turnover and OI filters.
+    // 6. Independent Turnover and OI filters.
     const eventTurnover = evt.turnover24hUsd ?? evt.volume24hUsd ?? 0;
     const eventOi = evt.openInterestUsd;
-
-    // Missing depth follows Turnover's null-as-zero comparison rule.
-    const liquidityAmount = evt.liquidityAmountUsd ?? 0;
-    const liquidityTarget =
-      filters.liquidityPreset === 'Custom'
-        ? filters.liquidityCustom
-        : (PRESET_THRESHOLD_VALUES[filters.liquidityPreset] ?? filters.liquidityThreshold);
-    const liquidityPass =
-      !filters.liquidityEnabled || liquidityAmount >= liquidityTarget;
 
     // User Turnover Pass
     const userTurnoverTarget =
@@ -166,7 +145,7 @@ export function filterAndSortEvents(
         : (PRESET_THRESHOLD_VALUES[filters.oiPreset] ?? filters.oiThreshold);
     const oiPass = !filters.oiEnabled || (eventOi !== undefined && eventOi >= userOiTarget);
 
-    const isQualified = liquidityPass && turnoverPass && oiPass;
+    const isQualified = turnoverPass && oiPass;
 
     if (!isQualified) {
       return false;
@@ -191,10 +170,10 @@ export function filterAndSortEvents(
 
 export function computeSummaryMetrics(events: HTFEvent[]): ScannerSummaryMetrics {
   const highBreaks = events.filter(
-    (e) => e.eventType === 'HIGH BREAK' || e.eventType === 'HIGH SWEEP'
+    (e) => e.referenceType === 'HIGH'
   ).length;
   const lowBreaks = events.filter(
-    (e) => e.eventType === 'LOW BREAK' || e.eventType === 'LOW SWEEP'
+    (e) => e.referenceType === 'LOW'
   ).length;
 
   // Active clusters from confluence nodes

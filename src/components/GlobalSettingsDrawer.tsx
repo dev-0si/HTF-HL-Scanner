@@ -72,66 +72,6 @@ export const GlobalSettingsDrawer: React.FC<GlobalSettingsDrawerProps> = ({
 
           {/* Drawer Body — strictly PRD Section 7 & 36 defined settings */}
           <div className="p-4 space-y-4 text-xs">
-            {/* 1. Liquidity Filter (PRD Section 7.3 & 36) */}
-            <div className="bg-[#08162B] border border-[#1E3A63] rounded p-3 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5">
-                  <Database className="w-4 h-4 text-[#38BDF8]" />
-                  <span className="font-semibold text-white">Liquidity Filter</span>
-                </div>
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={filters.liquidityEnabled}
-                    onChange={(e) =>
-                      onChangeFilter({ liquidityEnabled: e.target.checked })
-                    }
-                    className="w-3.5 h-3.5 rounded accent-[#2563eb] cursor-pointer"
-                  />
-                  <span className="text-[11px] text-[#c3c6d7]">
-                    {filters.liquidityEnabled ? 'Enabled' : 'Disabled'}
-                  </span>
-                </label>
-              </div>
-
-              <div className="pt-2 border-t border-[#1E3A63]/60 space-y-2">
-                <div className="flex flex-wrap items-center gap-1">
-                  {TURNOVER_PRESETS.map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      disabled={!filters.liquidityEnabled}
-                      onClick={() => onChangeFilter({
-                        liquidityPreset: preset,
-                        liquidityThreshold: PRESET_THRESHOLD_VALUES[preset] ?? filters.liquidityThreshold,
-                      })}
-                      className={`px-2 py-1 rounded text-[11px] font-mono-nums transition-colors cursor-pointer ${
-                        !filters.liquidityEnabled
-                          ? 'opacity-40 cursor-not-allowed bg-[#0F284B] text-[#8d90a0]'
-                          : filters.liquidityPreset === preset
-                          ? 'bg-[#2563eb] text-white font-semibold'
-                          : 'bg-[#0F284B] text-[#c3c6d7] hover:bg-[#14335E]'
-                      }`}
-                    >
-                      {preset}
-                    </button>
-                  ))}
-                </div>
-                {filters.liquidityPreset === 'Custom' && filters.liquidityEnabled && (
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] text-[#8d90a0]">$</span>
-                    <input
-                      type="number"
-                      value={filters.liquidityCustom || ''}
-                      onChange={(e) => onChangeFilter({ liquidityCustom: e.target.value === '' ? 0 : Math.max(0, Number(e.target.value)) })}
-                      className="w-full bg-[#0F284B] border border-[#1E3A63] rounded px-2 py-1 text-xs text-white font-mono-nums outline-none"
-                      placeholder="Enter threshold"
-                    />
-                  </div>
-                )}
-              </div>
-            </div>
-
             {/* 2. User Turnover Filter (PRD Section 7.4 & 36) */}
             <div className="bg-[#08162B] border border-[#1E3A63] rounded p-3 space-y-2.5">
               <div className="flex items-center justify-between">

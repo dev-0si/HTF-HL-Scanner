@@ -1,5 +1,4 @@
 import {
-  classifyEventOutcomePure,
   eventDisplayLabel,
   evaluateTickCrossPure,
 } from '../src/events/eventLogic.ts';
@@ -52,32 +51,6 @@ function liveEvent(row) {
   return mapServerEvent(row);
 }
 
-function resolve(events, event, closePrice, resolvedAt) {
-  const outcome = classifyEventOutcomePure(event.referenceType, event.referenceLevel, closePrice);
-  return reduceLiveEvents(events, {
-    type: 'EVENT_REMOVED',
-    payload: {
-      event_id: event.id,
-      final_outcome: outcome,
-      close_price: closePrice,
-      resolved_at: resolvedAt,
-    },
-  });
-}
-
-for (const [side, level, closePrice, expectedOutcome, expectedLabel] of [
-  ['HIGH', 100, 102, 'HIGH BREAK', 'High Break'],
-  ['HIGH', 100, 99, 'HIGH SWEEP', 'High Sweep'],
-  ['LOW', 90, 88, 'LOW BREAK', 'Low Break'],
-  ['LOW', 90, 91, 'LOW SWEEP', 'Low Sweep'],
-]) {
-  const id = `${side}-${expectedOutcome}`;
-  const evt = liveEvent(eventRow({ id, side, detectedAt: '2026-01-01T00:00:00.000Z' }));
-  const resolved = resolve([evt], evt, closePrice, '2026-01-01T01:00:00.000Z');
-  const actualLabel = eventDisplayLabel(side, resolved[0]?.lifecycleState, resolved[0]?.latestEventOutcome);
-  check(`${expectedLabel} close resolution`, expectedLabel, actualLabel);
-}
-
 const immediateCross = cross('HIGH', 100, 99, 101);
 const crossedEvent = liveEvent(eventRow({ id: 'live-high', side: 'HIGH', detectedAt: '2026-01-01T00:00:00.000Z' }));
 check('Live cross displays High Crossed', {
@@ -88,22 +61,13 @@ check('Live cross displays High Crossed', {
   display: eventDisplayLabel(crossedEvent.referenceType, crossedEvent.lifecycleState, crossedEvent.latestEventOutcome),
 });
 
-let events = [crossedEvent];
-events = resolve(events, crossedEvent, 102, '2026-01-01T01:00:00.000Z');
-const persistedOutcome = events[0]?.latestEventOutcome;
-events = reduceLiveEvents(events, {
+let createdAgeEvents = [];
+const createdAt = '2026-01-02T03:04:05.000Z';
+createdAgeEvents = reduceLiveEvents(createdAgeEvents, {
   type: 'EVENT_CREATED',
-  payload: eventRow({ id: 'next-high', side: 'HIGH', detectedAt: '2026-01-02T00:00:00.000Z' }),
+  payload: eventRow({ id: 'created-age-event', side: 'HIGH', detectedAt: createdAt }),
 });
-check('Resolved outcome persists until next same instrument/timeframe cross', {
-  afterClose: 'HIGH BREAK',
-  afterNextCross: 'LIVE_AWAITING_CLOSE',
-  latestId: 'next-high',
-}, {
-  afterClose: persistedOutcome,
-  afterNextCross: events[0]?.lifecycleState,
-  latestId: events[0]?.id,
-});
+check('EVENT_CREATED uses detected_at as age when age is absent', createdAt, createdAgeEvents[0]?.age);
 
 const highRow = eventRow({ id: 'both-high', side: 'HIGH', detectedAt: '2026-01-01T00:00:01.000Z' });
 const lowRow = eventRow({ id: 'both-low', side: 'LOW', detectedAt: '2026-01-01T00:00:02.000Z' });
@@ -122,10 +86,27 @@ check('Both sides crossed in one candle shows latest cross', {
   id: latestCross?.id,
 });
 
-const detectedAt = '2026-01-03T04:05:06.000Z';
-let aged = [liveEvent(eventRow({ id: 'age-event', side: 'LOW', detectedAt }))];
-aged = resolve(aged, aged[0], 91, '2026-01-03T05:00:00.000Z');
-check('Age timestamp remains the cross detection time after resolution', detectedAt, aged[0]?.timestamp);
+let lifecycleEvents = [];
+const firstLifecycleRow = eventRow({ id: 'closed-event', side: 'HIGH', detectedAt: '2026-01-03T04:05:06.000Z' });
+lifecycleEvents = reduceLiveEvents(lifecycleEvents, { type: 'EVENT_CREATED', payload: firstLifecycleRow });
+lifecycleEvents = reduceLiveEvents(lifecycleEvents, {
+  type: 'EVENT_REMOVED',
+  payload: { event_id: 'closed-event', reason: 'HIGH BREAK', final_outcome: 'HIGH BREAK' },
+});
+const absentAfterClose = !lifecycleEvents.some((event) => event.id === 'closed-event');
+lifecycleEvents = reduceLiveEvents(lifecycleEvents, {
+  type: 'EVENT_CREATED',
+  payload: eventRow({ id: 'next-event', side: 'HIGH', detectedAt: '2026-01-03T05:00:00.000Z' }),
+});
+check('Removed row stays absent until a new same instrument/timeframe cross', {
+  absentAfterClose: true,
+  presentAfterNextCross: true,
+  latestId: 'next-event',
+}, {
+  absentAfterClose,
+  presentAfterNextCross: lifecycleEvents.some((event) => event.id === 'next-event'),
+  latestId: lifecycleEvents[0]?.id,
+});
 
 const failures = checks.filter((passed) => !passed).length;
 console.log(failures === 0

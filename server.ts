@@ -58,12 +58,84 @@ export interface ScannerWsMessage<T = unknown> {
   timestamp: string;
 }
 
+type ScanDiagEndpoint = 'Min1' | 'Min60' | 'Hour4' | 'Day1' | 'Week1' | 'Month1';
+type ScanDiagState = {
+  runId: string;
+  requests: Map<ScanDiagEndpoint, Array<{ latencyMs: number; status: number }>>;
+  neonWrites: Array<{ name: string; latencyMs: number }>;
+};
+let activeScanDiagnostics: ScanDiagState | null = null;
+function recordScanDiagRequest(endpoint: ScanDiagEndpoint, status: number, latencyMs: number, response?: Response): void {
+  if (!activeScanDiagnostics || process.env.SCAN_DIAG !== '1') return;
+  const requests = activeScanDiagnostics.requests.get(endpoint) ?? [];
+  requests.push({ latencyMs, status });
+  activeScanDiagnostics.requests.set(endpoint, requests);
+  console.log(`[Scanner][SCAN_DIAG] request endpoint=${endpoint} status=${status || 'NO_RESPONSE'} latency_ms=${latencyMs}`);
+  if (!response) return;
+  const headers: Array<[string, string]> = [];
+  response.headers.forEach((value, name) => {
+    if (/rate|limit/i.test(name) || name.toLowerCase() === 'retry-after') headers.push([name, value]);
+  });
+  if (status === 429 || headers.length > 0) {
+    console.log(`[Scanner][SCAN_DIAG] rate_limit endpoint=${endpoint} status=${status} headers=${JSON.stringify(headers)}`);
+  }
+}
+function percentile(values: number[], p: number): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.ceil(p * sorted.length) - 1];
+}
+async function timeScanNeonWrite<T>(name: string, operation: () => Promise<T>): Promise<T> {
+  const startedAtMs = Date.now();
+  try {
+    return await operation();
+  } finally {
+    if (activeScanDiagnostics && process.env.SCAN_DIAG === '1') {
+      const latencyMs = Date.now() - startedAtMs;
+      activeScanDiagnostics.neonWrites.push({ name, latencyMs });
+      console.log(`[Scanner][SCAN_DIAG] neon_write name=${name} latency_ms=${latencyMs}`);
+    }
+  }
+}
+
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL || undefined,
   max: 10,
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 10_000,
   query_timeout: 20_000,
+});
+async function retryActiveEventInsert<T>(operation: () => Promise<T>): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      return await operation();
+    } catch (err) {
+      lastError = err;
+      if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, attempt * 500));
+    }
+  }
+  throw lastError;
+}
+const SCANNER_PG_CONNECTION_ERROR_CODES = new Set(['ECONNRESET', 'ETIMEDOUT', '57P01']);
+function attachScannerPgClientError(client: PoolClient): () => void {
+  const listener = (err: Error & { code?: string }) => {
+    console.warn(`[Scanner] pg client error: ${err.code ?? 'UNKNOWN'} ${err.message}`);
+  };
+  client.on('error', listener);
+  return () => client.removeListener('error', listener);
+}
+function isScannerPgConnectionError(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && 'code' in err &&
+    SCANNER_PG_CONNECTION_ERROR_CODES.has(String((err as { code?: unknown }).code));
+}
+process.on('unhandledRejection', (reason) => {
+  console.error('[Scanner] unhandledRejection:', reason);
+  if (!isScannerPgConnectionError(reason)) process.exit(1);
+});
+process.on('uncaughtException', (err) => {
+  console.error('[Scanner] uncaughtException:', err);
+  if (!isScannerPgConnectionError(err)) process.exit(1);
 });
 let scannerThresholdSettingsReady = false;
 pool.on('error', (err) => {
@@ -100,6 +172,94 @@ collectorLockPool.on('error', (err) => {
 });
 
 const wss = new WebSocketServer({ noServer: true });
+wss.on('connection', (client, request) => {
+  console.log(`[PriceDiag] server_ws_client_added set_size=${wss.clients.size} path=${new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`).pathname} at=${new Date().toISOString()}`);
+  client.on('close', (code, reason) => console.warn(`[PriceDiag] server_ws_client_removed set_size=${wss.clients.size} code=${code} reason=${reason.toString()} at=${new Date().toISOString()}`));
+});
+
+const priceDiagTotals = new Map<string, number>();
+const priceDiagLastLoggedAt = new Map<string, number>();
+const priceDiagSourceCounts = new Map<string, number>();
+const priceDiagSourceLastMessageAt = new Map<string, string>();
+const priceDiagReasonTotals = { collector_inactive: 0, symbol_excluded: 0, no_active_event: 0, no_ref_candle: 0, value_unchanged: 0, dirty_set: 0 };
+const priceDiagLastDirtyAtMsByEventId = new Map<string, number>();
+let priceDiagRandomTrackedSymbol: string | null = null;
+function logPriceDiag(key: string, increment: number, details: string): void {
+  const count = (priceDiagTotals.get(key) ?? 0) + increment;
+  priceDiagTotals.set(key, count);
+  const nowMs = Date.now();
+  if (nowMs - (priceDiagLastLoggedAt.get(key) ?? 0) < 5000) return;
+  priceDiagLastLoggedAt.set(key, nowMs);
+  console.log(`[PriceDiag] ${key} count=${count} ${details}`);
+}
+
+function recordPriceDiagSource(key: string, increment: number, timestamp: string): void {
+  priceDiagSourceCounts.set(key, (priceDiagSourceCounts.get(key) ?? 0) + increment);
+  priceDiagSourceLastMessageAt.set(key, timestamp);
+}
+
+function logFixedSymbolPriceDiag(): void {
+  const activeEvents = Array.from(activeEventsById.values());
+  let armedActiveEvents = 0;
+  for (const event of activeEvents) {
+    const refCandle = referenceCandlesCache.get(`${event.instrument_id}|${event.timeframe}`);
+    if (!refCandle) continue;
+    const lifecycleKey = makeLifecycleKey(
+      event.instrument_id,
+      event.timeframe,
+      refCandle.referenceCandleCloseTimeMs,
+      event.reference_side
+    );
+    if (activeEventsByLifecycleKey.get(lifecycleKey)?.event_id === event.event_id) {
+      armedActiveEvents += 1;
+    }
+  }
+  logPriceDiag(
+    'active_event_reference_counts',
+    1,
+    `active=${activeEvents.length} armed=${armedActiveEvents} unarmed=${activeEvents.length - armedActiveEvents} no_ref_ticks=${priceDiagReasonTotals.no_ref_candle} checked_ticks=${priceDiagTotals.get('price_update_reasons') ?? 0}`
+  );
+
+  const tracked = Array.from(trackedKlineSymbols);
+  if (!priceDiagRandomTrackedSymbol || !tracked.includes(priceDiagRandomTrackedSymbol)) {
+    priceDiagRandomTrackedSymbol = tracked.length > 0 ? tracked[Math.floor(Math.random() * tracked.length)] : null;
+  }
+  const symbols = ['BTC_USDT', 'ETH_USDT', priceDiagRandomTrackedSymbol ?? 'NO_TRACKED_SYMBOL'];
+  const snapshots = symbols.map((symbol) => {
+    const instrumentId = activeInstrumentsByMexcSymbol.get(symbol)?.instrumentId;
+    const ticker = instrumentId ? inMemoryTickers.get(instrumentId) : undefined;
+    const events = instrumentId
+      ? Array.from(activeEventsById.values()).filter((item) => item.instrument_id === instrumentId)
+      : [];
+    return {
+      symbol,
+      ticker_lastPrice: ticker?.lastPrice ?? null,
+      event_current_price: events[0]?.current_price ?? null,
+      last_dirty_set_at: events[0]
+        ? (priceDiagLastDirtyAtMsByEventId.get(events[0].event_id)
+          ? new Date(priceDiagLastDirtyAtMsByEventId.get(events[0].event_id)!).toISOString()
+          : null)
+        : null,
+      active_events: events.map((event) => {
+        const refCandle = referenceCandlesCache.get(`${event.instrument_id}|${event.timeframe}`);
+        const lifecycleKey = refCandle
+          ? makeLifecycleKey(event.instrument_id, event.timeframe, refCandle.referenceCandleCloseTimeMs, event.reference_side)
+          : null;
+        return {
+          event_id: event.event_id,
+          timeframe: event.timeframe,
+          has_reference_candle: refCandle !== undefined,
+          armed: lifecycleKey !== null && activeEventsByLifecycleKey.get(lifecycleKey)?.event_id === event.event_id,
+          current_price: event.current_price,
+          last_dirty_set_at: priceDiagLastDirtyAtMsByEventId.get(event.event_id)
+            ? new Date(priceDiagLastDirtyAtMsByEventId.get(event.event_id)!).toISOString()
+            : null,
+        };
+      }),
+    };
+  });
+  logPriceDiag('fixed_symbol_prices', 1, JSON.stringify(snapshots));
+}
 
 export function broadcastScannerMessage<T = unknown>(
   type: ScannerWsEventType,
@@ -120,6 +280,8 @@ export function broadcastScannerMessage<T = unknown>(
     }
   }
 
+  if (type === 'EVENT_UPDATED') logPriceDiag('server_broadcast', 1, `connected=${wss.clients.size} sent=${sentCount}`);
+
   return sentCount;
 }
 
@@ -132,7 +294,11 @@ let contractDiscoveryInterval: NodeJS.Timeout | null = null;
 let liquiditySnapshotInterval: NodeJS.Timeout | null = null;
 let derivedHtfBoundaryTimeout: NodeJS.Timeout | null = null;
 let mexcPriceWs: WebSocket | null = null;
+let mexcPriceWsSubscribeSent = false;
+let mexcPriceWsSubscribeSentAt: string | null = null;
 let mexcPricePingInterval: NodeJS.Timeout | null = null;
+let priceDiagInterval: NodeJS.Timeout | null = null;
+let priceDiagNextExpectedTickMs = 0;
 let mexcPriceStaleTimer: NodeJS.Timeout | null = null;
 let mexcPriceReconnectTimeout: NodeJS.Timeout | null = null;
 let mexcPriceReconnectAttempts = 0;
@@ -280,10 +446,30 @@ function appendCollectorLog(
 // Other quote assets (e.g., 'USDC', 'USD') can be added here later.
 const ALLOWED_QUOTE_ASSETS = ['USDT'];
 
+function isExcludedStockSymbol(baseOrMexcSymbol: string | null | undefined): boolean {
+  return (baseOrMexcSymbol ?? '').trim().toUpperCase().includes('STOCK');
+}
+
+interface KlineTrackingCandidate {
+  instrumentId: string;
+  mexcSymbol: string;
+  isPerpetual: boolean;
+}
+
+function selectTrackedKlineCandidates(candidates: KlineTrackingCandidate[]): KlineTrackingCandidate[] {
+  const selected = candidates.filter((candidate) =>
+    candidate.isPerpetual &&
+    !isExcludedStockSymbol(candidate.mexcSymbol)
+  );
+  console.log(`[Track] candidates=${candidates.length} selected=${selected.length}`);
+  return selected;
+}
+
 interface ActiveInstrumentMeta {
   instrumentId: string;
   displaySymbol: string;
   mexcSymbol: string;
+  isPerpetual: boolean;
   contractSize: number | null;
 }
 
@@ -335,7 +521,6 @@ const inMemoryTickers = new Map<string, InMemoryTickerState>();
 // Keyed by mexc_symbol (e.g., 'BTC_USDT') for currently depth-subscribed symbols (max 100)
 const subscribedDepthSymbols = new Set<string>();
 const inMemoryOrderBooks = new Map<string, InMemoryOrderBookState>();
-const scannerDepthCache = new Map<string, { expiresAtMs:number; bids:Array<[number,number]>; asks:Array<[number,number]> }>();
 const depthRecoveryQueue: Array<{ mexcSymbol: string; reason: string }> = [];
 const depthRecoveryQueuedSymbols = new Set<string>();
 let activeDepthRecoveryWorkers = 0;
@@ -706,6 +891,7 @@ async function updateMexcComponentHealth(
     incrementReconnectCount?: boolean;
     resetReconnectCount?: boolean;
     providerSessionId?: string | null;
+    diagnosticTrigger?: string;
   } = {}
 ): Promise<void> {
   const cached = cachedMexcHealthByComponent.get(component);
@@ -785,6 +971,7 @@ async function updateMexcComponentHealth(
       return;
     }
 
+    if (RATE_DIAG_ENABLED) recordPoolDiagTrackedCall('component_health_write', options.diagnosticTrigger ?? 'unspecified', poolDiagCallSite(), undefined, undefined, component);
     const updateResult = await pool.query<CachedProviderHealthRow>(
       `
         UPDATE provider_health
@@ -882,6 +1069,8 @@ async function refreshActiveInstrumentsCache(): Promise<void> {
     instrument_id: string;
     display_symbol: string;
     mexc_symbol: string | null;
+    base_asset: string | null;
+    is_perpetual: boolean;
     contract_size: string | null;
   }>(
     `
@@ -889,6 +1078,8 @@ async function refreshActiveInstrumentsCache(): Promise<void> {
         instrument_id,
         display_symbol,
         mexc_symbol,
+        base_asset,
+        is_perpetual,
         contract_size::text AS contract_size
       FROM instruments
       WHERE market_type = 'CRYPTO'
@@ -903,12 +1094,13 @@ async function refreshActiveInstrumentsCache(): Promise<void> {
   const activeIds = new Set<string>();
 
   for (const row of result.rows) {
-    if (!row.mexc_symbol) continue;
+    if (!row.mexc_symbol || isExcludedStockSymbol(row.base_asset ?? row.mexc_symbol)) continue;
     const parsedSize = row.contract_size !== null ? Number(row.contract_size) : NaN;
     nextMap.set(row.mexc_symbol, {
       instrumentId: row.instrument_id,
       displaySymbol: row.display_symbol,
       mexcSymbol: row.mexc_symbol,
+      isPerpetual: row.is_perpetual,
       contractSize: Number.isFinite(parsedSize) ? parsedSize : null,
     });
     activeIds.add(row.instrument_id);
@@ -927,7 +1119,6 @@ async function refreshActiveInstrumentsCache(): Promise<void> {
   }
 }
 
-    diagnosticTrigger?: string;
 function computeMonetaryOpenInterestUsd(
   holdVol: number | null,
   contractSize: number | null,
@@ -948,7 +1139,7 @@ function computeMonetaryOpenInterestUsd(
 
 function ingestMexcTickerItem(item: MexcTickerItem, now: Date): boolean {
   const mexcSymbol = typeof item.symbol === 'string' ? item.symbol.trim() : '';
-  if (!mexcSymbol) return false;
+  if (!mexcSymbol || isExcludedStockSymbol(mexcSymbol)) return false;
 
   const meta = activeInstrumentsByMexcSymbol.get(mexcSymbol);
   if (!meta) {
@@ -986,6 +1177,7 @@ function ingestMexcTickerItem(item: MexcTickerItem, now: Date): boolean {
     updatedAt: now,
   });
 
+  logPriceDiag('event_price_update', 1, `instrument=${meta.instrumentId}`);
   onPriceTickForCrossDetection(meta, lastPrice, now);
 
   return true;
@@ -1007,7 +1199,6 @@ async function fetchMexcBulkRestTickers(): Promise<void> {
     const payload = (await response.json()) as {
       success?: boolean;
       code?: number;
-    if (RATE_DIAG_ENABLED) recordPoolDiagTrackedCall('component_health_write', options.diagnosticTrigger ?? 'unspecified', poolDiagCallSite(), undefined, undefined, component);
       data?: MexcTickerItem[] | MexcTickerItem;
     };
 
@@ -1018,6 +1209,7 @@ async function fetchMexcBulkRestTickers(): Promise<void> {
         : [];
 
     const now = new Date();
+    recordPriceDiagSource('MEXC_BULK_REST', 1, now.toISOString());
     for (const item of list) {
       const mexcSymbol = typeof item.symbol === 'string' ? item.symbol.trim() : '';
       if (!mexcSymbol) continue;
@@ -1554,6 +1746,7 @@ function resetMexcDepthStaleTimer(sessionId: string): void {
     void updateMexcComponentHealth('DEPTH_WS', 'STALE', {
       errorReason: `No usable depth message received for ${MEXC_DEPTH_WS_STALE_MS / 1000}s`,
       providerSessionId: sessionId,
+      diagnosticTrigger: 'depth_stale_timer',
     }).catch(() => { });
   }, MEXC_DEPTH_WS_STALE_MS);
 }
@@ -1581,6 +1774,7 @@ function scheduleMexcDepthWsReconnect(reason: string): void {
     errorReason: reason,
     incrementReconnectCount: true,
     providerSessionId: mexcDepthCurrentSessionId,
+    diagnosticTrigger: 'depth_reconnect',
   }).catch(() => { });
 
   const delayMs = Math.min(
@@ -1688,7 +1882,7 @@ function connectMexcDepthWs(): void {
         typeof parsed.data === 'object'
       ) {
         const mexcSymbol = parsed.symbol.trim();
-        if (!subscribedDepthSymbols.has(mexcSymbol)) {
+        if (isExcludedStockSymbol(mexcSymbol) || !subscribedDepthSymbols.has(mexcSymbol)) {
           return;
         }
 
@@ -1741,6 +1935,7 @@ function connectMexcDepthWs(): void {
           errorReason: null,
           resetReconnectCount: hadPriorFailure,
           providerSessionId: sessionId,
+          diagnosticTrigger: 'depth_message',
         }).catch(() => { });
       }
     } catch {
@@ -1778,11 +1973,11 @@ async function writeLiquiditySnapshots(): Promise<void> {
     const candidates: Array<{
       instrumentId: string;
       mexcSymbol: string;
+      isPerpetual: boolean;
       contractSize: number | null;
       volume24: number;
       turnover24: number;
       rawHoldVol: number | null;
-      diagnosticTrigger: 'depth_stale_timer',
       openInterestUsd: number | null;
       passesTurnover: boolean;
       passesOi: boolean;
@@ -1808,9 +2003,9 @@ async function writeLiquiditySnapshots(): Promise<void> {
       candidates.push({
         instrumentId: meta.instrumentId,
         mexcSymbol: meta.mexcSymbol,
+        isPerpetual: meta.isPerpetual,
         contractSize: meta.contractSize,
         volume24: ticker.volume24,
-    diagnosticTrigger: 'depth_reconnect',
         turnover24,
         rawHoldVol: ticker.holdVol,
         openInterestUsd,
@@ -1818,6 +2013,15 @@ async function writeLiquiditySnapshots(): Promise<void> {
         passesOi,
       });
     }
+
+    const trackedCandidates = selectTrackedKlineCandidates(candidates.map((candidate) => ({
+      instrumentId: candidate.instrumentId,
+      mexcSymbol: candidate.mexcSymbol,
+      isPerpetual: candidate.isPerpetual,
+    })));
+    const trackedBackfillCandidates = trackedCandidates.map(({ instrumentId, mexcSymbol }) => ({ instrumentId, mexcSymbol }));
+    syncKlineSubscriptions(trackedCandidates.map((candidate) => candidate.mexcSymbol));
+    void enqueueQualifiedSymbolsForKlineBackfill(trackedBackfillCandidates);
 
     if (candidates.length === 0) {
       return;
@@ -1860,7 +2064,6 @@ async function writeLiquiditySnapshots(): Promise<void> {
     const safetyFlags: boolean[] = [];
     const turnoverFlags: boolean[] = [];
     const oiFlags: boolean[] = [];
-    const qualifiedCandidates: BackfillCandidate[] = [];
 
     for (const c of candidates) {
       const depthMetrics = computeOrderBookMetrics(
@@ -1901,14 +2104,6 @@ async function writeLiquiditySnapshots(): Promise<void> {
         isLiquidityQualified: isQualified,
       });
 
-      if (isQualified) {
-        const meta = activeInstrumentsByMexcSymbol.get(c.mexcSymbol);
-        qualifiedCandidates.push({
-          instrumentId: c.instrumentId,
-          mexcSymbol: c.mexcSymbol,
-        });
-      }
-
       for (const event of activeEventsById.values()) {
         if (event.instrument_id !== c.instrumentId) continue;
         const bidDepth = depthMetrics.bidDepth10Usd === null ? null : String(depthMetrics.bidDepth10Usd);
@@ -1917,6 +2112,7 @@ async function writeLiquiditySnapshots(): Promise<void> {
           event.bid_depth_10_usd = bidDepth;
           event.ask_depth_10_usd = askDepth;
           event._dirtyForBroadcast = true;
+          priceDiagLastDirtyAtMsByEventId.set(event.event_id, Date.now());
         }
       }
     }
@@ -1971,7 +2167,6 @@ async function writeLiquiditySnapshots(): Promise<void> {
           $13::boolean[],
           $14::boolean[]
         ) WITH ORDINALITY AS u(
-          diagnosticTrigger: 'depth_message',
           instrument_id,
           volume_24h_contracts,
           turnover_24h_usd,
@@ -2035,8 +2230,6 @@ async function writeLiquiditySnapshots(): Promise<void> {
 
     await pruneOldLiquiditySnapshots(snapshotTime);
 
-    syncKlineSubscriptions(qualifiedCandidates.map((c) => c.mexcSymbol));
-    void enqueueQualifiedSymbolsForKlineBackfill(qualifiedCandidates);
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unknown error';
     appendCollectorLog(
@@ -2193,7 +2386,8 @@ async function fetchMexcKlinePage(
   mexcSymbol: string,
   tf: BackfillTimeframe,
   startSec?: number,
-  endSec?: number
+  endSec?: number,
+  scanRequest?: { runId: string; symbol: string }
 ): Promise<NormalizedKlineBar[] | null> {
   const interval = mapTimeframeToMexcInterval(tf);
   const params = new URLSearchParams({ interval });
@@ -2207,13 +2401,27 @@ async function fetchMexcKlinePage(
    const url = `${MEXC_CONTRACT_KLINE_BASE_URL}/${encodeURIComponent(mexcSymbol)}?${params.toString()}`;
 
   let lastError: string | null = null;
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
+  const maxAttempts = scanRequest ? 1 : 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    let requestStartedAtMs: number | null = null;
+    let requestDiagnosticLogged = false;
+    let requestAttemptRecorded = false;
     try {
       await acquireKlineRestRateLimitSlot();
+      requestStartedAtMs = Date.now();
       const response = await fetchScannerMexcRest(interval, url, {
         headers: { Accept: 'application/json' },
         signal: AbortSignal.timeout(15000),
       });
+      if (scanRequest && activeScanDiagnostics && process.env.SCAN_DIAG === '1') {
+        recordScanDiagRequest(interval as ScanDiagEndpoint, response.status, Date.now() - requestStartedAtMs, response);
+        requestAttemptRecorded = true;
+      }
+      const requestElapsedMs = Date.now() - requestStartedAtMs;
+      if (scanRequest && (!response.ok || requestElapsedMs > 3000)) {
+        console.log(`[Scanner] Candle request runId=${scanRequest.runId} symbol=${scanRequest.symbol} timeframe=${tf} http_status=${response.status} elapsed_ms=${requestElapsedMs}`);
+        requestDiagnosticLogged = true;
+      }
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
@@ -2298,7 +2506,15 @@ async function fetchMexcKlinePage(
        return bars;
      } catch (e) {
        lastMexcKlineError = e instanceof Error ? e.message : String(e);
-       if (attempt < 3) {
+        const requestElapsedMs = requestStartedAtMs === null ? 0 : Date.now() - requestStartedAtMs;
+        if (scanRequest && activeScanDiagnostics && process.env.SCAN_DIAG === '1' && !requestAttemptRecorded && requestStartedAtMs !== null) {
+          recordScanDiagRequest(interval as ScanDiagEndpoint, 0, requestElapsedMs);
+          requestAttemptRecorded = true;
+        }
+        if (scanRequest && !requestDiagnosticLogged && requestElapsedMs > 3000) {
+          console.log(`[Scanner] Candle request runId=${scanRequest.runId} symbol=${scanRequest.symbol} timeframe=${tf} http_status=NO_RESPONSE elapsed_ms=${requestElapsedMs} error=${lastMexcKlineError}`);
+        }
+        if (attempt < maxAttempts) {
          await new Promise((r) => setTimeout(r, 400 * attempt));
        }
      }
@@ -2352,12 +2568,19 @@ async function fetchMexcScanAgeBars(
     let page: ScanAgeBar[] | null = null;
     let lastError = 'MEXC age kline request failed';
     for (let attempt = 1; attempt <= 3 && page === null; attempt += 1) {
+      let requestStartedAtMs: number | null = null;
+      let diagRecorded = false;
       try {
         await acquireKlineRestRateLimitSlot();
+        requestStartedAtMs = Date.now();
         const response = await fetchScannerMexcRest(interval, url, {
           headers: { Accept: 'application/json' },
           signal: AbortSignal.timeout(15000),
         });
+        if (activeScanDiagnostics && process.env.SCAN_DIAG === '1') {
+          recordScanDiagRequest(interval, response.status, Date.now() - requestStartedAtMs, response);
+          diagRecorded = true;
+        }
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const payload = await response.json() as {
           success?: boolean;
@@ -2382,6 +2605,9 @@ async function fetchMexcScanAgeBars(
         }
       } catch (error) {
         lastError = error instanceof Error ? error.message : String(error);
+        if (activeScanDiagnostics && process.env.SCAN_DIAG === '1' && !diagRecorded && requestStartedAtMs !== null) {
+          recordScanDiagRequest(interval, 0, Date.now() - requestStartedAtMs);
+        }
         if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
       }
     }
@@ -2565,7 +2791,10 @@ async function upsertCandlesAndMarkReference(
   }
 
   const latestTargetOpenMs = Math.max(...targetBars.map((bar) => bar.openTimeMs));
-  const upsertRes = await pool.query<{ candle_open_ms: string }>(
+  let upsertRes;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      upsertRes = await timeScanNeonWrite('candles_upsert', () => pool.query<{ candle_open_ms: string }>(
     `
       INSERT INTO candles (
         instrument_id,
@@ -2651,12 +2880,18 @@ async function upsertCandlesAndMarkReference(
       completedFlags,
       sources,
     ]
-  );
+      ));
+      break;
+    } catch (err) {
+      if (attempt >= 1 || !isScannerPgConnectionError(err)) throw err;
+      console.warn(`[Scanner] retrying candle upsert after ${(err as { code?: string }).code}`);
+    }
+  }
 
   // PRD 3.2 & 11.7: Mark ONLY the single most recently completed HTF candle (is_completed = TRUE)
   // as is_reference_candle = TRUE.
   if (upsertRes.rows.some((row) => Number(row.candle_open_ms) === latestTargetOpenMs)) {
-    await pool.query(
+    await timeScanNeonWrite('reference_candle_update', () => pool.query(
       `
         WITH latest_completed AS (
           SELECT candle_id
@@ -2676,12 +2911,12 @@ async function upsertCandlesAndMarkReference(
           AND c.is_reference_candle IS DISTINCT FROM (c.candle_id = (SELECT candle_id FROM latest_completed))
       `,
       [instrumentId, tf]
-    );
+    ));
   }
 
   // Keep only the newest 500 closed candles per symbol for 4H, D, W (never deleting is_reference_candle = TRUE)
   if (tf !== 'M') {
-    await pool.query(
+    await timeScanNeonWrite('candle_retention_delete', () => pool.query(
       `
         WITH ranked AS (
           SELECT
@@ -2701,7 +2936,7 @@ async function upsertCandlesAndMarkReference(
         )
       `,
       [instrumentId, tf, KLINE_BACKFILL_MAX_CANDLES_4H_D_W]
-    );
+    ));
   }
 
   await refreshReferenceCandleCacheForPair(instrumentId, tf);
@@ -2718,7 +2953,7 @@ interface StoredMonthlyCandleRow {
   source: 'MEXC';
 }
 
-async function buildDerivedCalendarCandlesFromM(instrumentId: string): Promise<void> {
+async function buildDerivedCalendarCandlesFromM(instrumentId: string): Promise<boolean> {
   const mRes = await pool.query<{
     open_ms: string;
     open_price: string;
@@ -2749,7 +2984,7 @@ async function buildDerivedCalendarCandlesFromM(instrumentId: string): Promise<v
   );
 
   if (mRes.rows.length === 0) {
-    return;
+    return false;
   }
 
   const bars: StoredMonthlyCandleRow[] = mRes.rows.map((r) => ({
@@ -2783,7 +3018,37 @@ async function buildDerivedCalendarCandlesFromM(instrumentId: string): Promise<v
       { tf: '1Y', spanMonths: 12, startMonths: [0] }, // Jan
     ];
 
+  let rebuiltAnyTimeframe = false;
   for (const cfg of configs) {
+    const currentDate = new Date(nowMs);
+    const currentYear = currentDate.getUTCFullYear();
+    const currentMonth = currentDate.getUTCMonth();
+    let latestCompletedPeriodOpenMs: number;
+    if (cfg.tf === '1Y') {
+      latestCompletedPeriodOpenMs = Date.UTC(currentYear - 1, 0, 1);
+    } else {
+      const currentPeriodStartMonth = Math.floor(currentMonth / cfg.spanMonths) * cfg.spanMonths;
+      const currentPeriodCloseMs = Date.UTC(currentYear, currentPeriodStartMonth + cfg.spanMonths, 1);
+      latestCompletedPeriodOpenMs = currentPeriodCloseMs <= nowMs
+        ? Date.UTC(currentYear, currentPeriodStartMonth, 1)
+        : Date.UTC(currentYear, currentPeriodStartMonth - cfg.spanMonths, 1);
+    }
+    const latestStoredRes = await pool.query<{ latest_open_time: Date | null }>(
+      `
+        SELECT MAX(candle_open_time) AS latest_open_time
+        FROM candles
+        WHERE instrument_id = $1::varchar(64)
+          AND timeframe = $2::varchar(4)
+          AND is_completed = TRUE
+      `,
+      [instrumentId, cfg.tf]
+    );
+    const latestStoredOpenMs = latestStoredRes.rows[0]?.latest_open_time
+      ? new Date(latestStoredRes.rows[0].latest_open_time).getTime()
+      : null;
+    if (latestStoredOpenMs !== null && latestStoredOpenMs >= latestCompletedPeriodOpenMs) continue;
+    rebuiltAnyTimeframe = true;
+
     const validDerivedBars: NormalizedKlineBar[] = [];
     const skippedMixedSourceOpenTimesIso: string[] = [];
 
@@ -2864,21 +3129,12 @@ async function buildDerivedCalendarCandlesFromM(instrumentId: string): Promise<v
       }
     }
 
-    const client = await pool.connect();
+    const client = await connectWithLagDiagnostics();
+    const removeClientErrorListener = attachScannerPgClientError(client);
     try {
       await client.query('BEGIN');
 
       if (validDerivedBars.length === 0) {
-        // Remove any invalid rows if present so invalid periods are never stored
-        await client.query(
-          `
-            DELETE FROM candles
-            WHERE instrument_id = $1::varchar(64)
-              AND timeframe = $2::varchar(4)
-              AND NOT (candle_open_time = ANY($3::timestamptz[]))
-          `,
-          [instrumentId, cfg.tf, skippedMixedSourceOpenTimesIso]
-        );
         await client.query('COMMIT');
         await refreshReferenceCandleCacheForPair(instrumentId, cfg.tf);
         continue;
@@ -2950,18 +3206,7 @@ async function buildDerivedCalendarCandlesFromM(instrumentId: string): Promise<v
             turnover_usd,
             source
           )
-          ON CONFLICT (instrument_id, timeframe, candle_open_time) DO UPDATE SET
-            candle_close_time = EXCLUDED.candle_close_time,
-            open_price = EXCLUDED.open_price,
-            high_price = EXCLUDED.high_price,
-            low_price = EXCLUDED.low_price,
-            close_price = EXCLUDED.close_price,
-            volume_contracts = EXCLUDED.volume_contracts,
-            turnover_usd = EXCLUDED.turnover_usd,
-            is_completed = TRUE,
-            source = EXCLUDED.source,
-            updated_at = NOW()
-          WHERE candles.source = EXCLUDED.source
+          ON CONFLICT (instrument_id, timeframe, candle_open_time) DO NOTHING
         `,
         [
           instrumentId,
@@ -2976,18 +3221,6 @@ async function buildDerivedCalendarCandlesFromM(instrumentId: string): Promise<v
           turnovers,
           sources,
         ]
-      );
-
-      // Delete any stale derived rows for this instrument+timeframe that are not in validDerivedBars
-      await client.query(
-        `
-          DELETE FROM candles
-          WHERE instrument_id = $1::varchar(64)
-            AND timeframe = $2::varchar(4)
-            AND NOT (candle_open_time = ANY($3::timestamptz[]))
-            AND NOT (candle_open_time = ANY($4::timestamptz[]))
-        `,
-        [instrumentId, cfg.tf, openTimesIso, skippedMixedSourceOpenTimesIso]
       );
 
       // Mark ONLY the newest closed period per symbol and timeframe as is_reference_candle = TRUE
@@ -3018,34 +3251,55 @@ async function buildDerivedCalendarCandlesFromM(instrumentId: string): Promise<v
       await client.query('ROLLBACK').catch(() => { });
       throw err;
     } finally {
+      removeClientErrorListener();
       client.release();
     }
     await refreshReferenceCandleCacheForPair(instrumentId, cfg.tf);
   }
+  return rebuiltAnyTimeframe;
 }
 
 async function buildDerivedCalendarCandlesForAllStoredM(reason: string): Promise<void> {
   if (!collectorActive) return;
+  const rebuildStartedAtMs = Date.now();
   try {
-    const instRes = await pool.query<{ instrument_id: string }>(
+    const instRes = await pool.query<{ instrument_id: string; base_asset: string | null }>(
       `
-        SELECT DISTINCT instrument_id
-        FROM candles
-        WHERE timeframe = 'M' AND is_completed = TRUE
-        ORDER BY instrument_id ASC
-      `
+        SELECT DISTINCT c.instrument_id, i.base_asset
+        FROM candles AS c
+        JOIN instruments AS i ON i.instrument_id = c.instrument_id
+        WHERE c.timeframe = 'M' AND c.is_completed = TRUE
+          AND i.status = 'ACTIVE'
+          AND i.quote_asset = ANY($1::varchar[])
+        ORDER BY c.instrument_id ASC
+      `,
+      [ALLOWED_QUOTE_ASSETS]
     );
-    for (const row of instRes.rows) {
+    const eligibleRows = instRes.rows.filter((row) => !isExcludedStockSymbol(row.base_asset));
+    const n = eligibleRows.length;
+    let skipped = 0;
+    let rebuilt = 0;
+    let i = 0;
+    for (const row of eligibleRows) {
       if (!collectorActive) break;
-      await buildDerivedCalendarCandlesFromM(row.instrument_id);
+      const symbolStartedAtMs = Date.now();
+      const symbolRebuilt = await buildDerivedCalendarCandlesFromM(row.instrument_id);
+      if (symbolRebuilt) rebuilt += 1;
+      else skipped += 1;
+      console.log(`[DerivedRebuild] symbol=${i + 1}/${n} id=${row.instrument_id} ms=${Date.now() - symbolStartedAtMs}`);
+      i += 1;
     }
+    const syncHealthStartedAtMs = Date.now();
     await syncDerivedCalendarKlinesHealthFromM();
+    console.log(`[DerivedRebuild] syncHealth ms=${Date.now() - syncHealthStartedAtMs}`);
     appendCollectorLog(
       'DERIVED_HTF_CANDLES_BUILT',
       `Built 3M/6M/1Y closed candles from stored M history for ${instRes.rows.length} symbols (${reason}).`
     );
+    console.log(`[DerivedRebuild] total=${n} skipped=${skipped} rebuilt=${rebuilt} elapsed_ms=${Date.now() - rebuildStartedAtMs}`);
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unknown error';
+    console.log(`[DerivedRebuild] error message=${msg}`);
     appendCollectorLog(
       'DERIVED_HTF_CANDLES_ERROR',
       `Failed to build 3M/6M/1Y candles (${reason}): ${msg}`,
@@ -3498,7 +3752,7 @@ async function enqueueQualifiedSymbolsForKlineBackfill(
   if (added > 0) {
     appendCollectorLog(
       'KLINE_BACKFILL_ENQUEUED',
-      `Enqueued ${added} liquidity-qualified symbols for 4H/D/W/M candle backfill (queueSize=${klineBackfillQueue.length}).`
+      `Enqueued ${added} tracked symbols for 4H/D/W/M candle backfill (queueSize=${klineBackfillQueue.length}).`
     );
     void drainKlineBackfillQueue();
   }
@@ -4153,6 +4407,25 @@ function clearMexcPriceWsTimers(): void {
   }
 }
 
+function startPriceDiagInterval(): void {
+  if (priceDiagInterval) return;
+  priceDiagNextExpectedTickMs = Date.now() + 5000;
+  priceDiagInterval = setInterval(() => {
+    const nowMs = Date.now();
+    const driftMs = nowMs - priceDiagNextExpectedTickMs;
+    priceDiagNextExpectedTickMs = nowMs + 5000;
+    for (const source of ['MEXC_PRICE_WS', 'MEXC_BULK_REST']) {
+      const count = priceDiagSourceCounts.get(source) ?? 0;
+      const lastMessageAt = priceDiagSourceLastMessageAt.get(source) ?? 'none';
+      console.log(`[PriceDiag] source=${source} count_5s=${count} last_message_at=${lastMessageAt}`);
+      priceDiagSourceCounts.set(source, 0);
+    }
+    const readyState = mexcPriceWs ? ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'][mexcPriceWs.readyState] ?? String(mexcPriceWs.readyState) : 'NONE';
+    console.log(`[PriceDiag] price_ws exists=${Boolean(mexcPriceWs)} connection_state=${readyState} subscribe_sent=${mexcPriceWsSubscribeSent} subscribe_sent_at=${mexcPriceWsSubscribeSentAt ?? 'none'}`);
+    console.log(`[PriceDiag] event_loop_lag drift_ms=${driftMs}`);
+  }, 5000);
+}
+
 function resetMexcPriceStaleTimer(sessionId: string): void {
   if (mexcPriceStaleTimer) {
     clearTimeout(mexcPriceStaleTimer);
@@ -4162,15 +4435,20 @@ function resetMexcPriceStaleTimer(sessionId: string): void {
     void updateMexcComponentHealth('PRICE_WS', 'STALE', {
       errorReason: `No usable ticker message received for ${MEXC_PRICE_WS_STALE_MS / 1000}s`,
       providerSessionId: sessionId,
+      diagnosticTrigger: 'price_stale_timer',
     }).catch(() => { });
   }, MEXC_PRICE_WS_STALE_MS);
 }
 
 function scheduleMexcPriceWsReconnect(reason: string): void {
   clearMexcPriceWsTimers();
-  if (!collectorActive) return;
+  if (!collectorActive) {
+    console.log(`[PriceDiag] reconnect_schedule_skipped reason=collector_inactive detail=${reason}`);
+    return;
+  }
 
   if (mexcPriceReconnectTimeout) {
+    console.log('[PriceDiag] reconnect_schedule_skipped reason=timeout_already_pending');
     return;
   }
 
@@ -4184,6 +4462,7 @@ function scheduleMexcPriceWsReconnect(reason: string): void {
     errorReason: reason,
     incrementReconnectCount: true,
     providerSessionId: mexcPriceCurrentSessionId,
+    diagnosticTrigger: 'price_reconnect',
   }).catch(() => { });
 
   const delayMs = Math.min(
@@ -4199,12 +4478,21 @@ function scheduleMexcPriceWsReconnect(reason: string): void {
 
   mexcPriceReconnectTimeout = setTimeout(() => {
     mexcPriceReconnectTimeout = null;
+    console.log('[PriceDiag] connect_call source=delayed_reconnect');
     connectMexcPriceWs();
   }, delayMs);
 }
 
 function connectMexcPriceWs(): void {
-  if (!collectorActive) return;
+  console.log(`[PriceDiag] connect_invoked collectorActive=${collectorActive}`);
+  if (!collectorActive) {
+    console.log('[PriceDiag] connect_early_return reason=collector_inactive');
+    return;
+  }
+  if (mexcPriceSessionCounter > 0) logPriceWsFrameEvent('reconnect');
+  startPriceDiagInterval();
+  mexcPriceWsSubscribeSent = false;
+  mexcPriceWsSubscribeSentAt = null;
 
   clearMexcPriceWsTimers();
   if (mexcPriceWs) {
@@ -4227,20 +4515,29 @@ function connectMexcPriceWs(): void {
     mexcPriceWs = ws;
   } catch (err) {
     const reason = err instanceof Error ? err.message : 'WebSocket creation failed';
+    console.log(`[PriceDiag] connect_early_return reason=websocket_constructor_failed detail=${reason}`);
     appendCollectorLog('PRICE_WS_ERROR', `MEXC PRICE_WS creation error: ${reason}`, 'warn');
     scheduleMexcPriceWsReconnect(reason);
     return;
   }
+  let probeSubscriptionsSent = false;
 
   ws.on('open', () => {
-    if (!collectorActive || mexcPriceCurrentSessionId !== sessionId) return;
+    logPriceWsFrameEvent('open');
+    if (!collectorActive || mexcPriceCurrentSessionId !== sessionId) {
+      console.log(`[PriceDiag] open_handler_early_return collectorActive=${collectorActive} session_match=${mexcPriceCurrentSessionId === sessionId}`);
+      return;
+    }
 
     appendCollectorLog('PRICE_WS_CONNECT', `MEXC PRICE_WS connected (${sessionId})`);
 
     try {
       ws.send(JSON.stringify({ method: 'sub.tickers', param: {} }));
+      mexcPriceWsSubscribeSent = true;
+      mexcPriceWsSubscribeSentAt = new Date().toISOString();
     } catch (err) {
       const reason = err instanceof Error ? err.message : 'Failed to send sub.tickers';
+      console.log(`[PriceDiag] subscribe_early_return reason=send_failed detail=${reason}`);
       appendCollectorLog('PRICE_WS_ERROR', `MEXC PRICE_WS subscribe error: ${reason}`, 'warn');
       scheduleMexcPriceWsReconnect(reason);
       return;
@@ -4251,6 +4548,7 @@ function connectMexcPriceWs(): void {
     mexcPricePingInterval = setInterval(() => {
       if (ws.readyState === WebSocket.OPEN) {
         try {
+          logPriceWsFrameEvent('ping_sent');
           ws.send(JSON.stringify({ method: 'ping' }));
         } catch {
           // Handled by error/close events
@@ -4260,7 +4558,11 @@ function connectMexcPriceWs(): void {
   });
 
   ws.on('message', (rawData) => {
-    if (!collectorActive || mexcPriceCurrentSessionId !== sessionId) return;
+    const frameReceivedAtMs = RATE_DIAG_ENABLED ? performance.now() : 0;
+    if (!collectorActive || mexcPriceCurrentSessionId !== sessionId) {
+      console.log(`[PriceDiag] message_handler_early_return collectorActive=${collectorActive} session_match=${mexcPriceCurrentSessionId === sessionId}`);
+      return;
+    }
 
     try {
       const text = rawData.toString();
@@ -4268,10 +4570,59 @@ function connectMexcPriceWs(): void {
         channel?: string;
         data?: unknown;
         ts?: number;
+        symbol?: string;
       };
 
+      if (parsed.channel === 'pong') {
+        logPriceWsFrameEvent('pong_received');
+        return;
+      }
+      if (parsed.channel === 'push.ticker') {
+        if (PROBE_SUB_TICKER_ENABLED && parsed.data && typeof parsed.data === 'object') {
+          const ticker = parsed.data as MexcTickerItem;
+          const symbol = parsed.symbol ?? ticker.symbol;
+          if (typeof symbol === 'string' && symbol.trim()) recordTickerProbeMessage(symbol.trim(), Date.now());
+        }
+        return;
+      }
+
       if (parsed.channel === 'push.tickers' && Array.isArray(parsed.data)) {
+        if (RATE_DIAG_ENABLED) lastMexcTickerPushAtMs = Date.now();
+        if (PROBE_SUB_TICKER_ENABLED && !probeSubscriptionsSent) {
+          const turnoverBySymbol = new Map<string, number>();
+          for (const item of parsed.data) {
+            if (!item || typeof item !== 'object' || !('symbol' in item) || typeof item.symbol !== 'string') continue;
+            const ticker = item as MexcTickerItem;
+            const turnover = Number(ticker.amount24);
+            const symbol = ticker.symbol?.trim() ?? '';
+            if (symbol && Number.isFinite(turnover)) turnoverBySymbol.set(symbol, turnover);
+          }
+          const probeSymbols = ['BTC_USDT', 'ETH_USDT'];
+          for (const [symbol] of Array.from(turnoverBySymbol.entries()).sort((a, b) => b[1] - a[1])) {
+            if (probeSymbols.length >= 5) break;
+            if (!probeSymbols.includes(symbol)) probeSymbols.push(symbol);
+          }
+          for (const symbol of probeSymbols) {
+            try {
+              ws.send(JSON.stringify({ method: 'sub.ticker', param: { symbol } }));
+            } catch {
+              // Probe subscription failures must not interrupt ticker ingestion.
+            }
+          }
+          probeSubscriptionsSent = true;
+        }
+        const handlerStartedAtMs = RATE_DIAG_ENABLED ? performance.now() : 0;
+        if (RATE_DIAG_ENABLED) {
+          if (rateDiag.lastFrameReceivedAt !== null) recordLagDiagMetric(rateDiag.receiveGapMs, frameReceivedAtMs - rateDiag.lastFrameReceivedAt);
+          if (rateDiag.lastHandlerStartedAt !== null) recordLagDiagMetric(rateDiag.handlerStartGapMs, handlerStartedAtMs - rateDiag.lastHandlerStartedAt);
+          rateDiag.lastFrameReceivedAt = frameReceivedAtMs;
+          rateDiag.lastHandlerStartedAt = handlerStartedAtMs;
+        }
         const now = new Date();
+        recordFrameDiagTickerPush(parsed.data, now.getTime());
+        recordRateDiagTickerPush(parsed.data, now.getTime());
+        recordPriceDiagSource('MEXC_PRICE_WS', 1, now.toISOString());
+        logPriceDiag('mexc_tickers_received', 1, `tickers=${parsed.data.length} last_message_at=${now.toISOString()}`);
         let usableCount = 0;
 
         for (const item of parsed.data) {
@@ -4293,8 +4644,10 @@ function connectMexcPriceWs(): void {
             errorReason: null,
             resetReconnectCount: hadPriorFailure,
             providerSessionId: sessionId,
+            diagnosticTrigger: 'price_ticker_message',
           }).catch(() => { });
         }
+        if (RATE_DIAG_ENABLED) recordLagDiagMetric(rateDiag.handlerDurationMs, performance.now() - handlerStartedAtMs);
       }
     } catch {
       // Ignore malformed message without crashing
@@ -4302,13 +4655,23 @@ function connectMexcPriceWs(): void {
   });
 
   ws.on('error', (err) => {
-    if (!collectorActive || mexcPriceCurrentSessionId !== sessionId) return;
+    logPriceWsFrameEvent('error', `detail=${err.message}`);
+    if (!collectorActive || mexcPriceCurrentSessionId !== sessionId) {
+      console.log(`[PriceDiag] error_handler_early_return collectorActive=${collectorActive} session_match=${mexcPriceCurrentSessionId === sessionId}`);
+      return;
+    }
     const reason = err instanceof Error ? err.message : 'MEXC PRICE_WS socket error';
     appendCollectorLog('PRICE_WS_ERROR', `MEXC PRICE_WS error (${sessionId}): ${reason}`, 'warn');
   });
 
   ws.on('close', (code, reasonBuf) => {
-    if (!collectorActive || mexcPriceCurrentSessionId !== sessionId) return;
+    logPriceWsFrameEvent('close', `code=${code} reason=${reasonBuf?.toString() ?? ''}`);
+    if (!collectorActive || mexcPriceCurrentSessionId !== sessionId) {
+      console.log(`[PriceDiag] close_handler_early_return collectorActive=${collectorActive} session_match=${mexcPriceCurrentSessionId === sessionId}`);
+      return;
+    }
+    mexcPriceWsSubscribeSent = false;
+    mexcPriceWsSubscribeSentAt = null;
     const reasonText = reasonBuf ? reasonBuf.toString() : '';
     const reason = `MEXC PRICE_WS closed (code ${code}${reasonText ? `: ${reasonText}` : ''})`;
     appendCollectorLog('PRICE_WS_CLOSE', `${reason} (${sessionId})`, 'warn');
@@ -4378,6 +4741,14 @@ async function runMexcContractDiscovery(): Promise<void> {
       const baseAsset = typeof item.baseCoin === 'string' ? item.baseCoin.trim().toUpperCase() : '';
       const quoteAsset = typeof item.quoteCoin === 'string' ? item.quoteCoin.trim().toUpperCase() : '';
       if (!mexcSymbol || !baseAsset || !quoteAsset) {
+        continue;
+      }
+
+      if (isExcludedStockSymbol(baseAsset)) {
+        inactiveIds.push(`CRYPTO:${mexcSymbol}_PERP`);
+        inactiveStatuses.push('INACTIVE');
+        inactivePublicApis.push(item.apiAllowed !== false);
+        inactiveMetadataJsonList.push(JSON.stringify({ mexc_state: item.state ?? null, excluded_reason: 'STOCK_BASE' }));
         continue;
       }
 
@@ -4473,7 +4844,6 @@ async function runMexcContractDiscovery(): Promise<void> {
             'ACTIVE',
             u.is_public_api_available,
             u.normalization_metadata::jsonb,
-      diagnosticTrigger: 'price_stale_timer',
             NOW()
           FROM UNNEST(
             $1::varchar(64)[],
@@ -4500,7 +4870,6 @@ async function runMexcContractDiscovery(): Promise<void> {
             display_symbol = EXCLUDED.display_symbol,
             mexc_symbol = EXCLUDED.mexc_symbol,
             base_asset = EXCLUDED.base_asset,
-    diagnosticTrigger: 'price_reconnect',
             quote_asset = EXCLUDED.quote_asset,
             settlement_asset = EXCLUDED.settlement_asset,
             contract_size = EXCLUDED.contract_size,
@@ -4585,6 +4954,7 @@ async function runMexcContractDiscovery(): Promise<void> {
     await updateMexcComponentHealth('REST', 'HEALTHY', {
       lastUsableEventAt: new Date(),
       errorReason: null,
+      diagnosticTrigger: 'discovery_success',
     });
 
     appendCollectorLog(
@@ -4597,6 +4967,7 @@ async function runMexcContractDiscovery(): Promise<void> {
     try {
       await updateMexcComponentHealth('REST', 'UNAVAILABLE', {
         errorReason,
+        diagnosticTrigger: 'discovery_failure',
       });
     } catch {
       // Ignore secondary DB error during health update
@@ -4611,56 +4982,8 @@ async function runMexcContractDiscovery(): Promise<void> {
 interface InMemoryFormingCandle {
   instrumentId: string;
   mexcSymbol: string;
-      if (parsed.channel === 'pong') {
-        logPriceWsFrameEvent('pong_received');
-        return;
-      }
-      if (parsed.channel === 'push.ticker') {
-        if (PROBE_SUB_TICKER_ENABLED && parsed.data && typeof parsed.data === 'object') {
-          const ticker = parsed.data as MexcTickerItem;
-          const symbol = parsed.symbol ?? ticker.symbol;
-          if (typeof symbol === 'string' && symbol.trim()) recordTickerProbeMessage(symbol.trim(), Date.now());
-        }
-        return;
-      }
-
   timeframe: BackfillTimeframe;
-        if (RATE_DIAG_ENABLED) lastMexcTickerPushAtMs = Date.now();
-        if (PROBE_SUB_TICKER_ENABLED && !probeSubscriptionsSent) {
-          const turnoverBySymbol = new Map<string, number>();
-          for (const item of parsed.data) {
-            if (!item || typeof item !== 'object' || !('symbol' in item) || typeof item.symbol !== 'string') continue;
-            const ticker = item as MexcTickerItem;
-            const turnover = Number(ticker.amount24);
-            const symbol = ticker.symbol?.trim() ?? '';
-            if (symbol && Number.isFinite(turnover)) turnoverBySymbol.set(symbol, turnover);
-          }
-          const probeSymbols = ['BTC_USDT', 'ETH_USDT'];
-          for (const [symbol] of Array.from(turnoverBySymbol.entries()).sort((a, b) => b[1] - a[1])) {
-            if (probeSymbols.length >= 5) break;
-            if (!probeSymbols.includes(symbol)) probeSymbols.push(symbol);
-          }
-          for (const symbol of probeSymbols) {
-            try {
-              ws.send(JSON.stringify({ method: 'sub.ticker', param: { symbol } }));
-            } catch {
-              // Probe subscription failures must not interrupt ticker ingestion.
-            }
-          }
-          probeSubscriptionsSent = true;
-        }
-        const handlerStartedAtMs = RATE_DIAG_ENABLED ? performance.now() : 0;
-        if (RATE_DIAG_ENABLED) {
-          if (rateDiag.lastFrameReceivedAt !== null) recordLagDiagMetric(rateDiag.receiveGapMs, frameReceivedAtMs - rateDiag.lastFrameReceivedAt);
-          if (rateDiag.lastHandlerStartedAt !== null) recordLagDiagMetric(rateDiag.handlerStartGapMs, handlerStartedAtMs - rateDiag.lastHandlerStartedAt);
-          rateDiag.lastFrameReceivedAt = frameReceivedAtMs;
-          rateDiag.lastHandlerStartedAt = handlerStartedAtMs;
-        }
   interval: MexcKlineInterval;
-        recordFrameDiagTickerPush(parsed.data, now.getTime());
-        recordRateDiagTickerPush(parsed.data, now.getTime());
-        recordPriceDiagSource('MEXC_PRICE_WS', 1, now.toISOString());
-        logPriceDiag('mexc_tickers_received', 1, `tickers=${parsed.data.length} last_message_at=${now.toISOString()}`);
   tSec: number;
   openTimeIso: string;
   closeTimeIso: string;
@@ -4682,10 +5005,8 @@ interface KlineCloseEventRecord {
   instrumentId: string;
   timeframe: BackfillTimeframe;
   interval: MexcKlineInterval;
-            diagnosticTrigger: 'price_ticker_message',
   oldTSec: number;
   oldOpenTimeIso: string;
-        if (RATE_DIAG_ENABLED) recordLagDiagMetric(rateDiag.handlerDurationMs, performance.now() - handlerStartedAtMs);
   newTSec: number;
   newOpenTimeIso: string;
   detectedAt: string;
@@ -4866,6 +5187,7 @@ function startKlineWsOutboundPacer(): void {
       try {
         mexcKlineWs.send(JSON.stringify(msg));
         if (msg.method === 'sub.kline') {
+          logKlineWsDiag('resubscribe', msg.param.interval, msg.param.symbol);
           subscribedKlinePairs.add(pairKey);
           klineTotalSubscribeSentCount += 1;
         } else {
@@ -4950,6 +5272,43 @@ function syncKlineSubscriptions(qualifiedMexcSymbols: string[]): {
   return { addedSymbols, removedSymbols };
 }
 
+const configuredKlineGapCheckConcurrency = Number(process.env.KLINE_GAP_CHECK_CONCURRENCY);
+const KLINE_GAP_CHECK_CONCURRENCY = Number.isInteger(configuredKlineGapCheckConcurrency) &&
+  configuredKlineGapCheckConcurrency >= 1 && configuredKlineGapCheckConcurrency <= 10
+  ? configuredKlineGapCheckConcurrency
+  : 3;
+let klineGapCheckInFlight = 0;
+let klineGapCheckQueueDepthMax = 0;
+let klineGapCheckInFlightMax = 0;
+const klineGapCheckQueue: Array<() => void> = [];
+
+function recordKlineGapCheckConcurrency(): void {
+  if (!RATE_DIAG_ENABLED) return;
+  klineGapCheckQueueDepthMax = Math.max(klineGapCheckQueueDepthMax, klineGapCheckQueue.length);
+  klineGapCheckInFlightMax = Math.max(klineGapCheckInFlightMax, klineGapCheckInFlight);
+}
+
+function acquireKlineGapCheckSlot(): Promise<void> {
+  if (klineGapCheckInFlight < KLINE_GAP_CHECK_CONCURRENCY) {
+    klineGapCheckInFlight += 1;
+    recordKlineGapCheckConcurrency();
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    klineGapCheckQueue.push(resolve);
+    recordKlineGapCheckConcurrency();
+  });
+}
+
+function releaseKlineGapCheckSlot(): void {
+  const next = klineGapCheckQueue.shift();
+  if (next) {
+    next();
+  } else {
+    klineGapCheckInFlight -= 1;
+  }
+}
+
 async function checkKlineStartupGapAndCatchUp(
   meta: ActiveInstrumentMeta,
   tf: BackfillTimeframe,
@@ -4957,7 +5316,9 @@ async function checkKlineStartupGapAndCatchUp(
   currentTSec: number
 ): Promise<void> {
   if (!collectorActive) return;
+  await acquireKlineGapCheckSlot();
   try {
+    if (RATE_DIAG_ENABLED) recordPoolDiagTrackedCall('kline_gap_check', 'first_kline_push_per_symbol_timeframe', poolDiagCallSite(), meta.mexcSymbol, tf);
     const res = await pool.query<{ max_open_sec: string | null }>(
       `
         SELECT EXTRACT(EPOCH FROM MAX(candle_open_time))::bigint::text AS max_open_sec
@@ -4992,7 +5353,6 @@ async function checkKlineStartupGapAndCatchUp(
         },
       ]);
     }
-      diagnosticTrigger: 'discovery_success',
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unknown error';
     appendCollectorLog(
@@ -5000,12 +5360,13 @@ async function checkKlineStartupGapAndCatchUp(
       `Startup gap check failed for ${meta.mexcSymbol} ${interval}: ${msg}`,
       'warn'
     );
+  } finally {
+    releaseKlineGapCheckSlot();
   }
 }
 
 async function fetchSingleMexcRestClosedCandle(
   mexcSymbol: string,
-        diagnosticTrigger: 'discovery_failure',
   interval: MexcKlineInterval,
   targetTSec: number
 ): Promise<{
@@ -5107,7 +5468,9 @@ async function upsertConfirmedClosedCandleInTransaction(
   },
   source: 'MEXC' = 'MEXC'
 ): Promise<void> {
-  const client = await pool.connect();
+  const client = await connectWithLagDiagnostics();
+  const removeClientErrorListener = attachScannerPgClientError(client);
+  let releaseError: Error | undefined;
   try {
     await client.query('BEGIN');
 
@@ -5225,15 +5588,16 @@ async function upsertConfirmedClosedCandleInTransaction(
         `,
         [instrumentId, tf, KLINE_BACKFILL_MAX_CANDLES_4H_D_W]
       );
-          logKlineWsDiag('resubscribe', msg.param.interval, msg.param.symbol);
     }
 
     await client.query('COMMIT');
   } catch (err) {
+    releaseError = err instanceof Error ? err : new Error(String(err));
     await client.query('ROLLBACK').catch(() => { });
     throw err;
   } finally {
-    client.release();
+    removeClientErrorListener();
+    client.release(releaseError);
   }
 }
 
@@ -5318,7 +5682,6 @@ function scheduleKlineCloseRestConfirmation(task: KlineCloseRestConfirmTask): vo
             );
           }
 
-    if (RATE_DIAG_ENABLED) recordPoolDiagTrackedCall('kline_gap_check', 'first_kline_push_per_symbol_timeframe', poolDiagCallSite(), meta.mexcSymbol, tf);
           const openTimeMs = task.oldTSec * 1000;
           const closeTimeMs = computeCandleCloseTimeMs(openTimeMs, task.timeframe);
 
@@ -5423,6 +5786,7 @@ function evaluateKlineHealthStates(): void {
       void updateMexcComponentHealth(item.component, 'UNAVAILABLE', {
         errorReason: 'K-line WebSocket disconnected',
         providerSessionId: mexcKlineCurrentSessionId,
+        diagnosticTrigger: 'kline_health_timer_disconnected',
       }).catch(() => { });
     }
     return;
@@ -5435,12 +5799,14 @@ function evaluateKlineHealthStates(): void {
         lastUsableEventAt: lastPushMs !== null ? new Date(lastPushMs) : null,
         errorReason: `No push for ${item.interval} from any tracked symbol for ${KLINE_INTERVAL_STALE_AFTER_MS / 1000}s`,
         providerSessionId: mexcKlineCurrentSessionId,
+        diagnosticTrigger: 'kline_health_timer_stale',
       }).catch(() => { });
     } else {
       void updateMexcComponentHealth(item.component, 'HEALTHY', {
         lastUsableEventAt: new Date(lastPushMs),
         errorReason: null,
         providerSessionId: mexcKlineCurrentSessionId,
+        diagnosticTrigger: 'kline_health_timer_healthy',
       }).catch(() => { });
     }
   }
@@ -5472,6 +5838,7 @@ function scheduleMexcKlineWsReconnect(reason: string): void {
   }
 
   mexcKlineReconnectAttempts += 1;
+  logKlineWsDiag('reconnect_scheduled', 'all', 'all', `reason=${reason}`);
 
   // Rule 6: Socket disconnected -> UNAVAILABLE
   for (const item of DIRECT_KLINE_COMPONENTS) {
@@ -5479,6 +5846,7 @@ function scheduleMexcKlineWsReconnect(reason: string): void {
       errorReason: reason,
       incrementReconnectCount: true,
       providerSessionId: mexcKlineCurrentSessionId,
+      diagnosticTrigger: 'kline_reconnect',
     }).catch(() => { });
   }
 
@@ -5505,6 +5873,7 @@ function scheduleMexcKlineWsReconnect(reason: string): void {
 
 function connectMexcKlineWs(): void {
   if (!collectorActive || simulatedKlineWsDown) return;
+  if (mexcKlineSessionCounter > 0) logKlineWsDiag('reconnect_attempt');
 
   clearMexcKlineWsTimers();
   klineWsOutboundQueue.length = 0;
@@ -5530,6 +5899,7 @@ function connectMexcKlineWs(): void {
     mexcKlineWs = ws;
   } catch (err) {
     const reason = err instanceof Error ? err.message : 'K-line WebSocket creation failed';
+    logKlineWsDiag('error', 'all', 'all', `reason=${reason}`);
     appendCollectorLog('KLINE_WS_ERROR', `MEXC KLINE_WS creation error: ${reason}`, 'warn');
     scheduleMexcKlineWsReconnect(reason);
     return;
@@ -5606,7 +5976,7 @@ function connectMexcKlineWs(): void {
         typeof parsed.data.interval === 'string' ? parsed.data.interval.trim() : '';
 
       // Safety net: ignore any push for a symbol/interval we do not currently track
-      if (!rawSym || !trackedKlineSymbols.has(rawSym)) {
+      if (!rawSym || isExcludedStockSymbol(rawSym) || !trackedKlineSymbols.has(rawSym)) {
         return;
       }
       const tf = mapMexcIntervalToTimeframe(rawInterval);
@@ -5660,6 +6030,7 @@ function connectMexcKlineWs(): void {
         errorReason: null,
         resetReconnectCount: hadPriorFailure,
         providerSessionId: sessionId,
+        diagnosticTrigger: 'kline_message',
       }).catch(() => { });
 
       // Startup gap check on the first push per symbol/interval
@@ -5761,12 +6132,14 @@ function connectMexcKlineWs(): void {
   });
 
   ws.on('error', (err) => {
+    logKlineWsDiag('error', 'all', 'all', `reason=${err.message}`);
     if (!collectorActive || mexcKlineCurrentSessionId !== sessionId) return;
     const reason = err instanceof Error ? err.message : 'MEXC KLINE_WS socket error';
     appendCollectorLog('KLINE_WS_ERROR', `MEXC KLINE_WS error (${sessionId}): ${reason}`, 'warn');
   });
 
   ws.on('close', (code, reasonBuf) => {
+    logKlineWsDiag('close', 'all', 'all', `code=${code} reason=${reasonBuf?.toString() ?? ''}`);
     if (!collectorActive || mexcKlineCurrentSessionId !== sessionId) return;
     const reasonText = reasonBuf ? reasonBuf.toString() : '';
     const reason = `MEXC KLINE_WS closed (code ${code}${reasonText ? `: ${reasonText}` : ''})`;
@@ -5784,7 +6157,6 @@ async function computeLiveDerivedFormingCandles(
   const refDate = new Date(refNowMs);
   const year = refDate.getUTCFullYear();
   const month = refDate.getUTCMonth();
-        diagnosticTrigger: 'kline_health_timer_disconnected',
 
   const configs: ReadonlyArray<{
     tf: DerivedCalendarTimeframe;
@@ -5797,14 +6169,12 @@ async function computeLiveDerivedFormingCandles(
     ];
 
   const mRes = await pool.query<{
-        diagnosticTrigger: 'kline_health_timer_stale',
     open_ms: string;
     open_price: string;
     high_price: string;
     low_price: string;
     close_price: string;
     volume_contracts: string | null;
-        diagnosticTrigger: 'kline_health_timer_healthy',
     turnover_usd: string | null;
     source: string;
   }>(
@@ -5836,7 +6206,6 @@ async function computeLiveDerivedFormingCandles(
     volumeContracts: r.volume_contracts !== null ? Number(r.volume_contracts) : null,
     turnoverUsd: r.turnover_usd !== null ? Number(r.turnover_usd) : null,
     source: r.source as StoredMonthlyCandleRow['source'],
-  logKlineWsDiag('reconnect_scheduled', 'all', 'all', `reason=${reason}`);
   }));
 
   const firstStoredMOpenMs = storedBars.length > 0 ? storedBars[0].openMs : null;
@@ -5844,7 +6213,6 @@ async function computeLiveDerivedFormingCandles(
   for (const b of storedBars) {
     storedByOpenMs.set(b.openMs, b);
   }
-      diagnosticTrigger: 'kline_reconnect',
 
   const out = {} as Record<DerivedCalendarTimeframe, DerivedFormingRollupResult>;
 
@@ -5871,7 +6239,6 @@ async function computeLiveDerivedFormingCandles(
         completedMonthsCount: 0,
         requiredMonthsCount: cfg.spanMonths,
         liveMonthIncluded: false,
-  if (mexcKlineSessionCounter > 0) logKlineWsDiag('reconnect_attempt');
         source: null,
       };
       continue;
@@ -5897,7 +6264,6 @@ async function computeLiveDerivedFormingCandles(
       };
       continue;
     }
-    logKlineWsDiag('error', 'all', 'all', `reason=${reason}`);
 
     const constituentBars: StoredMonthlyCandleRow[] = [];
     let missingPriorMonth = false;
@@ -5942,6 +6308,78 @@ async function computeLiveDerivedFormingCandles(
       };
       continue;
     }
+
+    // Combine stored completed months of the current period + the live M candle in memory
+    const allParts: StoredMonthlyCandleRow[] = [
+      ...constituentBars,
+      {
+        openMs: currentMonthOpenMs,
+        openPrice: liveM.o,
+        highPrice: liveM.h,
+        lowPrice: liveM.l,
+        closePrice: liveM.c,
+        volumeContracts: liveM.q,
+        turnoverUsd: liveM.a,
+        source: 'MEXC',
+      },
+    ];
+
+    const openPrice = allParts[0].openPrice;
+    const closePrice = allParts[allParts.length - 1].closePrice;
+    let highPrice = allParts[0].highPrice;
+    let lowPrice = allParts[0].lowPrice;
+    let volSum = 0;
+    let hasAllVols = true;
+    let turnoverSum = 0;
+    let hasAllTurnovers = true;
+    for (const part of allParts) {
+      if (part.highPrice > highPrice) highPrice = part.highPrice;
+      if (part.lowPrice < lowPrice) lowPrice = part.lowPrice;
+      if (part.volumeContracts !== null && Number.isFinite(part.volumeContracts)) {
+        volSum += part.volumeContracts;
+      } else {
+        hasAllVols = false;
+      }
+      if (part.turnoverUsd !== null && Number.isFinite(part.turnoverUsd)) {
+        turnoverSum += part.turnoverUsd;
+      } else {
+        hasAllTurnovers = false;
+      }
+    }
+
+    const source = allParts.length > 0 ? 'MEXC' : null;
+
+    out[cfg.tf] = {
+      timeframe: cfg.tf,
+      available: true,
+      unavailableReason: null,
+      periodOpenTimeIso: new Date(periodOpenMs).toISOString(),
+      periodCloseTimeIso: new Date(periodCloseMs).toISOString(),
+      openPrice,
+      highPrice,
+      lowPrice,
+      closePrice,
+      volumeContracts: hasAllVols ? Number(volSum.toFixed(8)) : null,
+      turnoverUsd: hasAllTurnovers ? Number(turnoverSum.toFixed(4)) : null,
+      completedMonthsCount: constituentBars.length,
+      requiredMonthsCount: cfg.spanMonths,
+      liveMonthIncluded: true,
+      source,
+    };
+  }
+
+  return out;
+}
+
+// ============================================================================
+// Step 5.7 Live Cross Detector and Event Lifecycle (Crypto, All 7 Timeframes)
+// ============================================================================
+
+export type AllCandleTimeframe = (typeof ALL_CANDLE_TIMEFRAMES)[number];
+const configuredEventUpdatedIntervalMs = Number(process.env.EVENT_UPDATED_WS_THROTTLE_MS);
+const EVENT_UPDATED_WS_THROTTLE_MS = Number.isFinite(configuredEventUpdatedIntervalMs) &&
+  configuredEventUpdatedIntervalMs >= 1000 && configuredEventUpdatedIntervalMs <= 2000
+  ? Math.round(configuredEventUpdatedIntervalMs)
   : 1000;
 const RATE_DIAG_ENABLED = process.env.RATE_DIAG === '1';
 const PROBE_SUB_TICKER_ENABLED = process.env.PROBE_SUB_TICKER === '1';
@@ -6116,7 +6554,10 @@ function logPoolDiagWindow(): void {
   });
   const distinctSymbols = new Set(tracked.flatMap((item) => item.symbols)).size;
   const distinctComponents = new Set(tracked.flatMap((item) => item.components)).size;
-  console.info(`[PoolDiag] at=${new Date().toISOString()} window_s=5 queries=${JSON.stringify(sites)} connection_wait=${JSON.stringify(connectionWait)} pool=${JSON.stringify({ total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount })} top3_query_time=${JSON.stringify(top3)} tracked_calls=${JSON.stringify(tracked)} distinct_symbols=${distinctSymbols} distinct_components=${distinctComponents}`);
+  const klineGapConcurrency = { queue_depth_max: klineGapCheckQueueDepthMax, in_flight_max: klineGapCheckInFlightMax };
+  console.info(`[PoolDiag] at=${new Date().toISOString()} window_s=5 queries=${JSON.stringify(sites)} connection_wait=${JSON.stringify(connectionWait)} pool=${JSON.stringify({ total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount })} top3_query_time=${JSON.stringify(top3)} tracked_calls=${JSON.stringify(tracked)} distinct_symbols=${distinctSymbols} distinct_components=${distinctComponents} kline_gap_concurrency=${JSON.stringify(klineGapConcurrency)}`);
+  klineGapCheckQueueDepthMax = klineGapCheckQueue.length;
+  klineGapCheckInFlightMax = klineGapCheckInFlight;
 }
 
 function logPriceWsFrameEvent(event: string, details = ''): void {
@@ -6284,75 +6725,6 @@ function logRateDiagWindow(): void {
 }
 
 if (RATE_DIAG_ENABLED) setInterval(logRateDiagWindow, 5000).unref();
-
-    // Combine stored completed months of the current period + the live M candle in memory
-    const allParts: StoredMonthlyCandleRow[] = [
-      ...constituentBars,
-      {
-        openMs: currentMonthOpenMs,
-        openPrice: liveM.o,
-        highPrice: liveM.h,
-        lowPrice: liveM.l,
-        closePrice: liveM.c,
-        volumeContracts: liveM.q,
-        turnoverUsd: liveM.a,
-        source: 'MEXC',
-      },
-    ];
-
-    const openPrice = allParts[0].openPrice;
-    const closePrice = allParts[allParts.length - 1].closePrice;
-    let highPrice = allParts[0].highPrice;
-    let lowPrice = allParts[0].lowPrice;
-    let volSum = 0;
-    let hasAllVols = true;
-    let turnoverSum = 0;
-    let hasAllTurnovers = true;
-    for (const part of allParts) {
-      if (part.highPrice > highPrice) highPrice = part.highPrice;
-      if (part.lowPrice < lowPrice) lowPrice = part.lowPrice;
-      if (part.volumeContracts !== null && Number.isFinite(part.volumeContracts)) {
-        volSum += part.volumeContracts;
-      } else {
-        hasAllVols = false;
-      }
-      if (part.turnoverUsd !== null && Number.isFinite(part.turnoverUsd)) {
-        turnoverSum += part.turnoverUsd;
-      } else {
-        hasAllTurnovers = false;
-      }
-    }
-
-    const source = allParts.length > 0 ? 'MEXC' : null;
-
-    out[cfg.tf] = {
-      timeframe: cfg.tf,
-      available: true,
-      unavailableReason: null,
-      periodOpenTimeIso: new Date(periodOpenMs).toISOString(),
-      periodCloseTimeIso: new Date(periodCloseMs).toISOString(),
-      openPrice,
-      highPrice,
-      lowPrice,
-      closePrice,
-      volumeContracts: hasAllVols ? Number(volSum.toFixed(8)) : null,
-      turnoverUsd: hasAllTurnovers ? Number(turnoverSum.toFixed(4)) : null,
-      completedMonthsCount: constituentBars.length,
-      requiredMonthsCount: cfg.spanMonths,
-      liveMonthIncluded: true,
-      source,
-    };
-  }
-
-  return out;
-}
-
-// ============================================================================
-// Step 5.7 Live Cross Detector and Event Lifecycle (Crypto, All 7 Timeframes)
-// ============================================================================
-
-export type AllCandleTimeframe = (typeof ALL_CANDLE_TIMEFRAMES)[number];
-const EVENT_UPDATED_WS_THROTTLE_MS = 1000;
 const CLUSTER_ENGINE_SETTINGS = Object.freeze({
   market: 'CRYPTO',
   mode: 'PERCENT',
@@ -6370,7 +6742,6 @@ const EVENT_RING_BUFFER_MAX = 50;
 // distance_abs = ABS(current_price - reference_level)
 // distance_pct = distance_abs / reference_level * 100
 // Step 5.7 Rule 4 & Rule 7: Pure function for HTF close outcome classification
-        diagnosticTrigger: 'kline_message',
 interface CachedReferenceCandle {
   instrumentId: string;
   timeframe: AllCandleTimeframe;
@@ -6472,14 +6843,12 @@ interface ResolutionRecord {
 
 // Reference candle cache keyed by `${instrumentId}|${timeframe}`
 const referenceCandlesCache = new Map<string, CachedReferenceCandle>();
-    logKlineWsDiag('error', 'all', 'all', `reason=${err.message}`);
 interface LiveClusterMember {
   instrument_id: string;
   symbol: string;
   timeframe: AllCandleTimeframe;
   reference_side: ReferenceSide;
   reference_level: number;
-    logKlineWsDiag('close', 'all', 'all', `code=${code} reason=${reasonBuf?.toString() ?? ''}`);
   reference_candle_close_time: string;
 }
 
@@ -6806,28 +7175,42 @@ async function loadLatestLiquiditySnapshotsIntoCache(): Promise<void> {
 }
 
 async function syncKlineSubscriptionsFromLatestSnapshotOnBootstrap(): Promise<number> {
-  const res = await pool.query<{ mexc_symbol: string }>(
+  const res = await pool.query<{
+    instrument_id: string;
+    mexc_symbol: string;
+    open_interest_usd: string | null;
+    turnover_24h_usd: string | null;
+  }>(
     `
       WITH latest_run AS (
         SELECT MAX(snapshot_time) AS snapshot_time
         FROM liquidity_snapshots
       )
-      SELECT i.mexc_symbol
+      SELECT
+        i.instrument_id,
+        i.mexc_symbol,
+        ls.open_interest_usd::text AS open_interest_usd,
+        ls.turnover_24h_usd::text AS turnover_24h_usd
       FROM liquidity_snapshots ls
       JOIN latest_run lr ON ls.snapshot_time = lr.snapshot_time
       JOIN instruments i ON i.instrument_id = ls.instrument_id
-      WHERE ${scannerThresholdQualificationSql('ls')}
+      WHERE i.market_type = 'CRYPTO'
         AND i.status = 'ACTIVE'
-        AND i.is_public_api_available = TRUE
+        AND i.is_perpetual = TRUE
+        AND i.quote_asset = ANY($1::varchar[])
         AND i.mexc_symbol IS NOT NULL
-      ORDER BY ls.turnover_24h_usd DESC, i.mexc_symbol ASC
-    `
+    `,
+    [ALLOWED_QUOTE_ASSETS]
   );
-  const symbols = res.rows.map((r) => r.mexc_symbol);
-  if (symbols.length > 0) {
-    syncKlineSubscriptions(symbols);
-  }
-  return symbols.length;
+  const candidates = res.rows.map((row) => ({
+    instrumentId: row.instrument_id,
+    mexcSymbol: row.mexc_symbol,
+    isPerpetual: true,
+  }));
+  const selected = selectTrackedKlineCandidates(candidates);
+  syncKlineSubscriptions(selected.map((candidate) => candidate.mexcSymbol));
+  void enqueueQualifiedSymbolsForKlineBackfill(selected.map(({ instrumentId, mexcSymbol }) => ({ instrumentId, mexcSymbol })));
+  return selected.length;
 }
 
 async function loadAllReferenceCandlesIntoCache(): Promise<void> {
@@ -6973,7 +7356,8 @@ function getExpectedLatestCalendarCandleCloseMs(
 
 async function refreshExpiredReferenceCandlesForScan(
   candidate: BackfillCandidate,
-  nowMs: number
+  nowMs: number,
+  scanStats: { runId: string; fetched: number; skippedFresh: number }
 ): Promise<Map<AllCandleTimeframe, string>> {
   const failures = new Map<AllCandleTimeframe, string>();
   let monthlyReferenceRefreshed = false;
@@ -6983,6 +7367,7 @@ async function refreshExpiredReferenceCandlesForScan(
     const expectedCloseMs = getExpectedLatestClosedCandleCloseMs(nowMs, timeframe);
     const cached = referenceCandlesCache.get(key);
     if (cached && cached.referenceCandleCloseTimeMs >= expectedCloseMs) {
+      scanStats.skippedFresh += 1;
       noHistoryYetByInstrumentTimeframe.delete(key);
       continue;
     }
@@ -6998,12 +7383,14 @@ async function refreshExpiredReferenceCandlesForScan(
       candidate.mexcSymbol,
       timeframe,
       expectedOpenSec,
-      Math.floor(expectedCloseMs / 1000)
+      Math.floor(expectedCloseMs / 1000),
+      { runId: scanStats.runId, symbol: candidate.mexcSymbol }
     );
     if (bars === null) {
       failures.set(timeframe, lastMexcKlineError ?? `MEXC ${timeframe} candle fetch failed`);
       continue;
     }
+    scanStats.fetched += 1;
 
     const referenceBar = bars.find(
       (bar) => bar.openTimeMs === expectedOpenSec * 1000 && bar.closeTimeMs === expectedCloseMs
@@ -7376,7 +7763,7 @@ async function createActiveEventAndBroadcast(params: {
     const { distanceAbs, distancePct } = computeEventDistancePure(currentPrice, referenceLevel);
     const detectedAtIso = now.toISOString();
 
-    const insertRes = await pool.query<{
+    const insertRes = await retryActiveEventInsert(() => pool.query<{
       event_id: string;
       instrument_id: string;
       market_type: 'CRYPTO' | 'FOREX';
@@ -7533,7 +7920,7 @@ async function createActiveEventAndBroadcast(params: {
         timeframeHealth,
         dataQuality,
       ]
-    );
+    ));
 
     if (insertRes.rows.length === 0) {
       eventDbWriteCounters.onConflictHits += 1;
@@ -7650,8 +8037,8 @@ async function incrementEventRecrossInDb(
   memEvent.distance_pct = distancePct.toFixed(4);
   memEvent.last_updated_at = nowIso;
   memEvent._dirtyForBroadcast = true;
-  memEvent._lastDbFlushAtMs = nowMs;
-  memEvent._dirtyForDbFlush = false;
+  priceDiagLastDirtyAtMsByEventId.set(memEvent.event_id, nowMs);
+  memEvent._dirtyForDbFlush = true;
 
   recordDetectionEvent({
     type: 'RECROSS',
@@ -7668,43 +8055,14 @@ async function incrementEventRecrossInDb(
     recrossCount: memEvent.recross_count,
   });
 
-  try {
-    await pool.query(
-      `
-        UPDATE active_events
-        SET
-          recross_count = $2::int,
-          current_price = $3::numeric,
-          distance_pct = $4::numeric,
-          distance_abs = $5::numeric,
-          last_updated_at = $6::timestamptz
-        WHERE event_id = $1::uuid
-      `,
-      [
-        memEvent.event_id,
-        memEvent.recross_count,
-        newPrice,
-        distancePct,
-        distanceAbs,
-        nowIso,
-      ]
-    );
-    eventDbWriteCounters.recrossUpdates += 1;
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    appendCollectorLog(
-      'EVENT_RECROSS_DB_ERROR',
-      `Failed to update recross_count in DB for event_id=${memEvent.event_id}: ${msg}`,
-      'warn'
-    );
-  }
+  eventDbWriteCounters.recrossUpdates += 1;
 }
 
 function updateActiveEventPriceInMemory(
   memEvent: InMemoryActiveEvent,
   newPrice: number,
   now: Date
-): void {
+): boolean {
   const { distanceAbs, distancePct } = computeEventDistancePure(
     newPrice,
     memEvent._referenceLevelNum
@@ -7713,11 +8071,13 @@ function updateActiveEventPriceInMemory(
   const nextDistPctStr = distancePct.toFixed(4);
   const nextDistAbsStr = distanceAbs.toFixed(10);
 
+  if (RATE_DIAG_ENABLED) rateDiag.changeChecks += 1;
   if (
     memEvent.current_price !== nextCurrentPriceStr ||
     memEvent.distance_pct !== nextDistPctStr ||
     memEvent.distance_abs !== nextDistAbsStr
   ) {
+    if (RATE_DIAG_ENABLED) rateDiag.changed += 1;
     const nowMs = now.getTime();
     if (
       nowMs - memEvent._lastBroadcastAtMs < EVENT_UPDATED_WS_THROTTLE_MS &&
@@ -7730,22 +8090,134 @@ function updateActiveEventPriceInMemory(
     memEvent.distance_abs = nextDistAbsStr;
     memEvent.last_updated_at = now.toISOString();
     memEvent._dirtyForBroadcast = true;
+    priceDiagLastDirtyAtMsByEventId.set(memEvent.event_id, nowMs);
     memEvent._dirtyForDbFlush = true;
+    return true;
+  } else {
+    if (RATE_DIAG_ENABLED) rateDiag.unchanged += 1;
+    return false;
   }
 }
 
 // Step 5.7 Rule 1 & Rule 2: Called on every live PRICE_WS tick
+async function seedAlreadyCrossedReferenceLevels(timeframes: readonly AllCandleTimeframe[]): Promise<void> {
+  const startedAtMs = Date.now();
+  const seededAt = new Date();
+  const seededAtMs = seededAt.getTime();
+  const counters = {
+    instrumentsTotal: activeInstrumentsByMexcSymbol.size,
+    skipUntracked: 0,
+    skipNoTicker: 0,
+    skipNoRefCandle: 0,
+    skipCandleClosed: 0,
+    skipAlreadyActive: 0,
+    skipNotCrossed: 0,
+    createAttempted: 0,
+  };
+  const rowsWrittenByTimeframe = new Map<AllCandleTimeframe, number>();
+  for (const timeframe of timeframes) rowsWrittenByTimeframe.set(timeframe, 0);
+  for (const meta of activeInstrumentsByMexcSymbol.values()) {
+    if (isExcludedStockSymbol(meta.mexcSymbol)) continue;
+    if (!trackedKlineSymbols.has(meta.mexcSymbol)) { counters.skipUntracked += 1; continue; }
+    const ticker = inMemoryTickers.get(meta.instrumentId);
+    if (!ticker || !Number.isFinite(ticker.lastPrice)) { counters.skipNoTicker += 1; continue; }
+
+    for (const timeframe of timeframes) {
+      const refCandle = referenceCandlesCache.get(`${meta.instrumentId}|${timeframe}`);
+      if (!refCandle) { counters.skipNoRefCandle += 1; continue; }
+      const formingCloseMs = computeExpectedCloseTimeMsForAnyTimeframe(
+        refCandle.referenceCandleCloseTimeMs,
+        timeframe
+      );
+      if (seededAtMs >= formingCloseMs) { counters.skipCandleClosed += 1; continue; }
+
+      for (const side of ['HIGH', 'LOW'] as const) {
+        const lifecycleKey = makeLifecycleKey(
+          meta.instrumentId,
+          timeframe,
+          refCandle.referenceCandleCloseTimeMs,
+          side
+        );
+        if (activeEventsByLifecycleKey.has(lifecycleKey) || activeEventCreationInFlight.has(lifecycleKey)) {
+          counters.skipAlreadyActive += 1;
+          continue;
+        }
+
+        const referenceLevel = side === 'HIGH' ? refCandle.referenceHigh : refCandle.referenceLow;
+        const alreadyCrossed = side === 'HIGH'
+          ? ticker.lastPrice > referenceLevel
+          : ticker.lastPrice < referenceLevel;
+        if (!alreadyCrossed) { counters.skipNotCrossed += 1; continue; }
+
+        const crossCandleRes = await pool.query<{ candle_open_time: Date }>(
+          `
+            SELECT candle_open_time
+            FROM candles
+            WHERE instrument_id = $1::varchar(64)
+              AND timeframe = $2::varchar(4)
+              AND candle_open_time > $3::timestamptz
+              AND candle_open_time <= $4::timestamptz
+              AND ($5::varchar(4) = 'HIGH' AND high_price > $6::numeric
+                OR $5::varchar(4) = 'LOW' AND low_price < $6::numeric)
+            ORDER BY candle_open_time ASC
+            LIMIT 1
+          `,
+          [meta.instrumentId, timeframe, refCandle.referenceCandleOpenTimeIso, seededAt.toISOString(), side, referenceLevel]
+        );
+        if (crossCandleRes.rows.length === 0) {
+          console.warn(`[Seed] skipped without crossing candle symbol=${meta.mexcSymbol} timeframe=${timeframe} side=${side}`);
+        } else {
+          const seededDetectedAt = crossCandleRes.rows[0].candle_open_time;
+          counters.createAttempted += 1;
+          await createActiveEventAndBroadcast({
+            meta,
+            timeframe,
+            side,
+            refCandle,
+            triggerPrice: ticker.lastPrice,
+            currentPrice: ticker.lastPrice,
+            now: seededDetectedAt,
+            detectionSource: 'CATCHUP',
+          });
+        }
+        if (activeEventsByLifecycleKey.has(lifecycleKey)) {
+          rowsWrittenByTimeframe.set(timeframe, (rowsWrittenByTimeframe.get(timeframe) ?? 0) + 1);
+        }
+      }
+    }
+  }
+  for (const timeframe of timeframes) {
+    console.log(`[Seed] timeframe=${timeframe} rows_written=${rowsWrittenByTimeframe.get(timeframe) ?? 0}`);
+  }
+  console.log(`[Seed] done ${Object.entries(counters).map(([name, value]) => `${name}=${value}`).join(' ')} ms=${Date.now() - startedAtMs}`);
+}
+
 function onPriceTickForCrossDetection(
   meta: ActiveInstrumentMeta,
   newPrice: number,
   now: Date
 ): void {
-  if (!collectorActive) return;
+  if (!collectorActive) {
+    priceDiagReasonTotals.collector_inactive += 1;
+    logPriceDiag('price_update_reasons', 1, JSON.stringify(priceDiagReasonTotals));
+    return;
+  }
+  if (isExcludedStockSymbol(meta.mexcSymbol)) {
+    priceDiagReasonTotals.symbol_excluded += 1;
+    logPriceDiag('price_update_reasons', 1, JSON.stringify(priceDiagReasonTotals));
+    return;
+  }
 
   // Update any existing active events for this instrument (even if symbol later left liquidity set)
+  let matchingActiveEvents = 0;
+  let missingReferenceCandle = false;
+  let anyPriceValueChanged = false;
   for (const tf of ALL_CANDLE_TIMEFRAMES) {
     const refCandle = referenceCandlesCache.get(`${meta.instrumentId}|${tf}`);
-    if (!refCandle) continue;
+    if (!refCandle) {
+      missingReferenceCandle = true;
+      continue;
+    }
     for (const side of ['HIGH', 'LOW'] as const) {
       const lKey = makeLifecycleKey(
         meta.instrumentId,
@@ -7755,10 +8227,16 @@ function onPriceTickForCrossDetection(
       );
       const existingEv = activeEventsByLifecycleKey.get(lKey);
       if (existingEv) {
-        updateActiveEventPriceInMemory(existingEv, newPrice, now);
+        matchingActiveEvents += 1;
+        anyPriceValueChanged = updateActiveEventPriceInMemory(existingEv, newPrice, now) || anyPriceValueChanged;
       }
     }
   }
+  if (missingReferenceCandle) priceDiagReasonTotals.no_ref_candle += 1;
+  if (matchingActiveEvents === 0) priceDiagReasonTotals.no_active_event += 1;
+  else if (anyPriceValueChanged) priceDiagReasonTotals.dirty_set += 1;
+  else priceDiagReasonTotals.value_unchanged += 1;
+  logPriceDiag('price_update_reasons', 1, JSON.stringify(priceDiagReasonTotals));
 
   // Scope: liquidity-qualified symbols (the same tracked set as 5.6)
   if (!trackedKlineSymbols.has(meta.mexcSymbol)) {
@@ -7936,6 +8414,24 @@ async function resumeDetectionAndCatchUpAfterConfirm(
 
     const ticker = inMemoryTickers.get(instrumentId);
     const now = new Date();
+    let catchupDetectedAt: { high: number | null; low: number | null } = { high: null, low: null };
+    if (
+      (formingHigh !== null && formingHigh > refCandle.referenceHigh) ||
+      (formingLow !== null && formingLow < refCandle.referenceLow)
+    ) {
+      try {
+        catchupDetectedAt = await findFirstMin1CrossAge(
+          mexcSymbol,
+          tf,
+          refCandle.referenceCandleCloseTimeMs,
+          refCandle.referenceHigh,
+          refCandle.referenceLow,
+          now.getTime()
+        );
+      } catch (error) {
+        console.warn(`[Catchup] Min1 timestamp lookup failed symbol=${mexcSymbol} timeframe=${tf}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
 
     if (formingHigh !== null && formingLow !== null) {
       if (formingHigh > refCandle.referenceHigh) {
@@ -7945,7 +8441,7 @@ async function resumeDetectionAndCatchUpAfterConfirm(
           refCandle.referenceCandleCloseTimeMs,
           'HIGH'
         );
-        if (!activeEventsByLifecycleKey.has(highLKey)) {
+        if (!activeEventsByLifecycleKey.has(highLKey) && catchupDetectedAt.high !== null) {
           const curPrice = ticker ? ticker.lastPrice : formingHigh;
           await createActiveEventAndBroadcast({
             meta,
@@ -7954,9 +8450,11 @@ async function resumeDetectionAndCatchUpAfterConfirm(
             refCandle,
             triggerPrice: formingHigh,
             currentPrice: curPrice,
-            now,
+            now: new Date(catchupDetectedAt.high),
             detectionSource: 'CATCHUP',
           });
+        } else if (!activeEventsByLifecycleKey.has(highLKey)) {
+          console.warn(`[Catchup] skipped without exact Min1 timestamp symbol=${mexcSymbol} timeframe=${tf} side=HIGH`);
         }
       }
 
@@ -7967,7 +8465,7 @@ async function resumeDetectionAndCatchUpAfterConfirm(
           refCandle.referenceCandleCloseTimeMs,
           'LOW'
         );
-        if (!activeEventsByLifecycleKey.has(lowLKey)) {
+        if (!activeEventsByLifecycleKey.has(lowLKey) && catchupDetectedAt.low !== null) {
           const curPrice = ticker ? ticker.lastPrice : formingLow;
           await createActiveEventAndBroadcast({
             meta,
@@ -7976,9 +8474,11 @@ async function resumeDetectionAndCatchUpAfterConfirm(
             refCandle,
             triggerPrice: formingLow,
             currentPrice: curPrice,
-            now,
+            now: new Date(catchupDetectedAt.low),
             detectionSource: 'CATCHUP',
           });
+        } else if (!activeEventsByLifecycleKey.has(lowLKey)) {
+          console.warn(`[Catchup] skipped without exact Min1 timestamp symbol=${mexcSymbol} timeframe=${tf} side=LOW`);
         }
       }
     }
@@ -8008,7 +8508,8 @@ async function resolveActiveEventsForClosedCandleInTransaction(
   highPrice: number,
   lowPrice: number
 ): Promise<number> {
-  const client = await pool.connect();
+  const client = await connectWithLagDiagnostics();
+  const removeClientErrorListener = attachScannerPgClientError(client);
   const postCommitBroadcasts: Array<{
     eventId: string;
     lifecycleKey: string;
@@ -8228,6 +8729,7 @@ async function resolveActiveEventsForClosedCandleInTransaction(
     await client.query('ROLLBACK').catch(() => { });
     throw err;
   } finally {
+    removeClientErrorListener();
     client.release();
   }
 
@@ -8354,14 +8856,25 @@ async function resolveDerivedActiveEventsAfterMConfirm(
 
 // Step 5.7 Rule 6: Broadcast EVENT_UPDATED at most once per second per event, and only if something changed
 function flushThrottledEventBroadcasts(): void {
-  if (!collectorActive) return;
+  if (!collectorActive) {
+    const dirtyCount = Array.from(activeEventsById.values()).filter((ev) => ev._dirtyForBroadcast).length;
+    logPriceDiag('event_flush', 1, `dirty=${dirtyCount} activeEventsByLifecycleKey=${activeEventsByLifecycleKey.size} collectorActive=false broadcast_sent=0`);
+    logFixedSymbolPriceDiag();
+    return;
+  }
   const nowMs = Date.now();
+  let dirtyFound = 0;
+  let messagesBuilt = 0;
+  let broadcastSentCount = 0;
 
   for (const ev of activeEventsById.values()) {
     if (!ev._dirtyForBroadcast) continue;
+    dirtyFound += 1;
     if (nowMs - ev._lastBroadcastAtMs < EVENT_UPDATED_WS_THROTTLE_MS) {
+      if (RATE_DIAG_ENABLED) rateDiag.flushSkippedThrottle += 1;
       continue;
     }
+    if (RATE_DIAG_ENABLED) rateDiag.flushEligible += 1;
 
     const changedSinceLastBroadcast =
       ev.distance_pct !== ev._lastBroadcastDistancePct ||
@@ -8373,6 +8886,7 @@ function flushThrottledEventBroadcasts(): void {
 
     ev._dirtyForBroadcast = false;
     if (!changedSinceLastBroadcast) {
+      if (RATE_DIAG_ENABLED) rateDiag.flushSkippedUnchanged += 1;
       continue;
     }
 
@@ -8384,7 +8898,9 @@ function flushThrottledEventBroadcasts(): void {
     ev._lastBroadcastBidDepth10Usd = ev.bid_depth_10_usd;
     ev._lastBroadcastAskDepth10Usd = ev.ask_depth_10_usd;
 
-    broadcastScannerMessage('EVENT_UPDATED', {
+    messagesBuilt += 1;
+    if (RATE_DIAG_ENABLED) rateDiag.flushBroadcast += 1;
+    broadcastSentCount += broadcastScannerMessage('EVENT_UPDATED', {
       event_id: ev.event_id,
       instrument_id: ev.instrument_id,
       symbol: ev.symbol,
@@ -8402,6 +8918,8 @@ function flushThrottledEventBroadcasts(): void {
     });
     eventBroadcastCounters.updated += 1;
   }
+  logPriceDiag('event_flush', 1, `dirty=${dirtyFound} activeEventsByLifecycleKey=${activeEventsByLifecycleKey.size} collectorActive=true messages_built=${messagesBuilt} broadcast_sent=${broadcastSentCount}`);
+  logFixedSymbolPriceDiag();
 }
 
 // Step 5.7 Rule 6: Throttled DB flush of current_price/distance at most once per 10s per event
@@ -8428,42 +8946,52 @@ async function flushThrottledEventDbUpdates(): Promise<void> {
     const distPcts: string[] = [];
     const distAbsList: string[] = [];
     const updatedAts: string[] = [];
+    const recrossCounts: number[] = [];
 
-    for (const ev of toFlush) {
-      ev._dirtyForDbFlush = false;
-      ev._lastDbFlushAtMs = nowMs;
-      eventIds.push(ev.event_id);
-      curPrices.push(ev.current_price);
-      distPcts.push(ev.distance_pct);
-      distAbsList.push(ev.distance_abs);
-      updatedAts.push(ev.last_updated_at);
-    }
+    const batchSize = 100;
+    for (let offset = 0; offset < toFlush.length; offset += batchSize) {
+      const batch = toFlush.slice(offset, offset + batchSize);
+      eventIds.length = 0; curPrices.length = 0; distPcts.length = 0;
+      distAbsList.length = 0; updatedAts.length = 0; recrossCounts.length = 0;
+      for (const ev of batch) {
+        eventIds.push(ev.event_id); curPrices.push(ev.current_price);
+        distPcts.push(ev.distance_pct); distAbsList.push(ev.distance_abs);
+        updatedAts.push(ev.last_updated_at); recrossCounts.push(ev.recross_count);
+      }
 
-    await pool.query(
+      await pool.query(
       `
         UPDATE active_events AS ae
         SET
           current_price = u.current_price,
           distance_pct = u.distance_pct,
           distance_abs = u.distance_abs,
-          last_updated_at = u.last_updated_at
+          last_updated_at = u.last_updated_at,
+          recross_count = u.recross_count
         FROM UNNEST(
           $1::uuid[],
           $2::numeric[],
           $3::numeric[],
           $4::numeric[],
-          $5::timestamptz[]
+          $5::timestamptz[],
+          $6::int[]
         ) AS u(
           event_id,
           current_price,
           distance_pct,
           distance_abs,
-          last_updated_at
+          last_updated_at,
+          recross_count
         )
         WHERE ae.event_id = u.event_id
       `,
-      [eventIds, curPrices, distPcts, distAbsList, updatedAts]
-    );
+      [eventIds, curPrices, distPcts, distAbsList, updatedAts, recrossCounts]
+      );
+      for (const ev of batch) {
+        ev._dirtyForDbFlush = false;
+        ev._lastDbFlushAtMs = nowMs;
+      }
+    }
 
     eventDbWriteCounters.throttledPriceFlushes += toFlush.length;
   } catch (err) {
@@ -8754,21 +9282,27 @@ async function ensureMexcStartupHealthRowsAndMarkWsUnavailable(reason: string): 
     await Promise.all([
       updateMexcComponentHealth('PRICE_WS', 'UNAVAILABLE', {
         errorReason: reason,
+        diagnosticTrigger: 'startup_health_reset',
       }),
       updateMexcComponentHealth('DEPTH_WS', 'UNAVAILABLE', {
         errorReason: reason,
+        diagnosticTrigger: 'startup_health_reset',
       }),
       updateMexcComponentHealth('KLINE_4H', 'UNAVAILABLE', {
         errorReason: reason,
+        diagnosticTrigger: 'startup_health_reset',
       }),
       updateMexcComponentHealth('KLINE_D', 'UNAVAILABLE', {
         errorReason: reason,
+        diagnosticTrigger: 'startup_health_reset',
       }),
       updateMexcComponentHealth('KLINE_W', 'UNAVAILABLE', {
         errorReason: reason,
+        diagnosticTrigger: 'startup_health_reset',
       }),
       updateMexcComponentHealth('KLINE_M', 'UNAVAILABLE', {
         errorReason: reason,
+        diagnosticTrigger: 'startup_health_reset',
       }),
     ]);
     await syncDerivedCalendarKlinesHealthFromM();
@@ -8825,6 +9359,10 @@ async function stopCollectorRuntime(reason: string, releaseAdvisoryLock: boolean
       // Ignore
     }
     mexcPriceWs = null;
+  }
+  if (priceDiagInterval) {
+    clearInterval(priceDiagInterval);
+    priceDiagInterval = null;
   }
 
   clearMexcDepthWsTimers();
@@ -8906,21 +9444,27 @@ async function stopCollectorRuntime(reason: string, releaseAdvisoryLock: boolean
       await Promise.all([
         updateMexcComponentHealth('PRICE_WS', 'UNAVAILABLE', {
           errorReason: reason,
+          diagnosticTrigger: 'collector_shutdown',
         }),
         updateMexcComponentHealth('DEPTH_WS', 'UNAVAILABLE', {
           errorReason: reason,
+          diagnosticTrigger: 'collector_shutdown',
         }),
         updateMexcComponentHealth('KLINE_4H', 'UNAVAILABLE', {
           errorReason: reason,
+          diagnosticTrigger: 'collector_shutdown',
         }),
         updateMexcComponentHealth('KLINE_D', 'UNAVAILABLE', {
           errorReason: reason,
+          diagnosticTrigger: 'collector_shutdown',
         }),
         updateMexcComponentHealth('KLINE_W', 'UNAVAILABLE', {
           errorReason: reason,
+          diagnosticTrigger: 'collector_shutdown',
         }),
         updateMexcComponentHealth('KLINE_M', 'UNAVAILABLE', {
           errorReason: reason,
+          diagnosticTrigger: 'collector_shutdown',
         }),
       ]);
     } catch {
@@ -9026,33 +9570,52 @@ async function acquireCollectorSingletonLock(): Promise<PoolClient | null> {
 }
 
 async function bootstrapCollector(): Promise<void> {
-  if (process.env.COLLECTOR_ENABLED !== 'true') {
+  const bootstrapStartedAtMs = Date.now();
+  console.log(`[Bootstrap] entry collectorActive=${collectorActive} collectorBootstrapping=${collectorBootstrapping} collectorShuttingDown=${collectorShuttingDown}`);
+  if (collectorActive) {
+    console.log('[PriceDiag] connect_not_called reason=bootstrap_collector_active');
+    console.log(`[Bootstrap] early-return reason=active collectorActive=${collectorActive} collectorBootstrapping=${collectorBootstrapping} collectorShuttingDown=${collectorShuttingDown}`);
     return;
   }
-  if (collectorActive || collectorBootstrapping || collectorShuttingDown) {
+  if (collectorBootstrapping) {
+    console.log('[PriceDiag] connect_not_called reason=bootstrap_already_running');
+    console.log(`[Bootstrap] early-return reason=bootstrapping collectorActive=${collectorActive} collectorBootstrapping=${collectorBootstrapping} collectorShuttingDown=${collectorShuttingDown}`);
+    return;
+  }
+  if (collectorShuttingDown) {
+    console.log('[PriceDiag] connect_not_called reason=collector_shutting_down');
+    console.log(`[Bootstrap] early-return reason=shutting down collectorActive=${collectorActive} collectorBootstrapping=${collectorBootstrapping} collectorShuttingDown=${collectorShuttingDown}`);
     return;
   }
 
   collectorBootstrapping = true;
   appendCollectorLog('COLLECTOR_BOOTSTRAP_START', 'Starting collector bootstrap...');
+  console.log('[Bootstrap] COLLECTOR_BOOTSTRAP_START Starting collector bootstrap...');
 
   try {
     // Requirement 2: On every startup, before the lock is acquired, set PRICE_WS and DEPTH_WS to UNAVAILABLE
     // in provider_health (broadcast PROVIDER_STATUS_CHANGED only on change), so a stale HEALTHY from a dead
     // process is never left behind.
+    console.log(`[Bootstrap] step=ensureMexcStartupHealthRowsAndMarkWsUnavailable phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     await ensureMexcStartupHealthRowsAndMarkWsUnavailable(
       'Collector starting up (awaiting singleton lock)'
     );
+    console.log(`[Bootstrap] step=ensureMexcStartupHealthRowsAndMarkWsUnavailable phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
 
 
+    console.log(`[Bootstrap] step=acquireCollectorSingletonLock phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     const client = await acquireCollectorSingletonLock();
+    console.log(`[Bootstrap] step=acquireCollectorSingletonLock phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     if (!client) {
+      console.log('[PriceDiag] connect_not_called reason=collector_lock_not_acquired');
       return;
     }
 
     collectorLockClient = client;
     collectorActive = true;
+    startPriceDiagInterval();
     appendCollectorLog('COLLECTOR_START', 'Collector active and holding singleton lock.');
+    console.log('[Bootstrap] COLLECTOR_START Collector active and holding singleton lock.');
 
     let lockLostTriggered = false;
     const onLockClientLost = (reason: string) => {
@@ -9082,6 +9645,7 @@ async function bootstrapCollector(): Promise<void> {
     }, COLLECTOR_LOCK_KEEPALIVE_INTERVAL_MS);
 
     // Quality bootstrap (PRD Section 15)
+    console.log(`[Bootstrap] step=dataQualityBootstrap phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     const insertQualityResult = await pool.query(
       `
         INSERT INTO data_quality_history (
@@ -9120,14 +9684,19 @@ async function bootstrapCollector(): Promise<void> {
           resolved_at
       `
     );
+    console.log(`[Bootstrap] step=dataQualityBootstrap phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
 
     if (insertQualityResult.rows.length > 0) {
       broadcastScannerMessage('DATA_QUALITY_CHANGED', insertQualityResult.rows[0]);
     }
 
+    console.log(`[Bootstrap] step=refreshActiveInstrumentsCache phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     await refreshActiveInstrumentsCache();
+    console.log(`[Bootstrap] step=refreshActiveInstrumentsCache phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     if (activeInstrumentsByMexcSymbol.size === 0) {
+      console.log(`[Bootstrap] step=runMexcContractDiscovery phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
       await runMexcContractDiscovery();
+      console.log(`[Bootstrap] step=runMexcContractDiscovery phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     } else {
       // Run full discovery in background if cache already populated from DB
       void runMexcContractDiscovery();
@@ -9141,15 +9710,26 @@ async function bootstrapCollector(): Promise<void> {
     }, CONTRACT_DISCOVERY_INTERVAL_MS);
 
     // Step 5.7 Rule 1: Reload active_events into memory first, load latest liquidity snapshot & reference candles
+    console.log(`[Bootstrap] step=loadLatestLiquiditySnapshotsIntoCache phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     await loadLatestLiquiditySnapshotsIntoCache();
+    console.log(`[Bootstrap] step=loadLatestLiquiditySnapshotsIntoCache phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
+    console.log(`[Bootstrap] step=loadAllReferenceCandlesIntoCache phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     await loadAllReferenceCandlesIntoCache();
+    console.log(`[Bootstrap] step=loadAllReferenceCandlesIntoCache phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
+    console.log(`[Bootstrap] step=loadActiveEventsFromDbOnStartup phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     await loadActiveEventsFromDbOnStartup();
+    console.log(`[Bootstrap] step=loadActiveEventsFromDbOnStartup phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     startEventLifecycleTimers();
 
     // Part 1b: At bootstrap, start K-line subscriptions BEFORE the 3M/6M/1Y startup rebuild using the newest liquidity_snapshots run
+    console.log(`[Bootstrap] step=syncKlineSubscriptionsFromLatestSnapshotOnBootstrap phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     await syncKlineSubscriptionsFromLatestSnapshotOnBootstrap();
+    console.log(`[Bootstrap] step=syncKlineSubscriptionsFromLatestSnapshotOnBootstrap phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
 
+    console.log(`[Bootstrap] step=fetchMexcBulkRestTickers phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     await fetchMexcBulkRestTickers();
+    console.log(`[Bootstrap] step=fetchMexcBulkRestTickers phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
+    console.log(`[PriceDiag] connect_call source=bootstrap collectorActive=${collectorActive}`);
     connectMexcPriceWs();
     connectMexcDepthWs();
     connectMexcKlineWs();
@@ -9158,7 +9738,9 @@ async function bootstrapCollector(): Promise<void> {
       .sort((a, b) => b.amount24 - a.amount24)
       .slice(0, MAX_DEPTH_SUBSCRIBED_SYMBOLS)
       .map((t) => t.mexcSymbol);
+    console.log(`[Bootstrap] step=syncDepthSubscriptions phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     await syncDepthSubscriptions(initialTopDepthSymbols);
+    console.log(`[Bootstrap] step=syncDepthSubscriptions phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
 
     // Step 5.9 Startup gap reconciliation run (PRD / Q-5.9.2a-3): once collectors and the tracked list are ready
     if (!collectorActive) {
@@ -9168,6 +9750,7 @@ async function bootstrapCollector(): Promise<void> {
     } else {
       console.log('[GapReconcile] Starting startup background gap reconciliation run');
       appendCollectorLog('GAP_RECONCILE_STARTUP', 'Startup background gap reconciliation run initiated.');
+      console.log('[Bootstrap] GAP_RECONCILE_STARTUP Startup background gap reconciliation run initiated.');
       void runGapReconciliation()
         .then((res) => {
           const msg = `Startup background gap run completed: detected ${res.detection.detectedCount}, repaired ${res.repair.repairedGapsCount}`;
@@ -9182,8 +9765,16 @@ async function bootstrapCollector(): Promise<void> {
         });
     }
 
+    console.log(`[Bootstrap] step=seedAlreadyCrossedReferenceLevels timeframes=4H,D,W,M phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
+    await seedAlreadyCrossedReferenceLevels(['4H', 'D', 'W', 'M']);
+    console.log(`[Bootstrap] step=seedAlreadyCrossedReferenceLevels timeframes=4H,D,W,M phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
+
+    console.log(`[Bootstrap] step=buildDerivedCalendarCandlesForAllStoredM phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     await buildDerivedCalendarCandlesForAllStoredM('startup');
+    console.log(`[Bootstrap] step=buildDerivedCalendarCandlesForAllStoredM phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
+    console.log(`[Bootstrap] step=loadAllReferenceCandlesIntoCache phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     await loadAllReferenceCandlesIntoCache();
+    console.log(`[Bootstrap] step=loadAllReferenceCandlesIntoCache phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     scheduleNextDerivedCalendarBoundaryRun();
 
     // Register 5-minute snapshot timer immediately so snapshots run reliably every 5 minutes
@@ -9194,10 +9785,17 @@ async function bootstrapCollector(): Promise<void> {
       void writeLiquiditySnapshots();
     }, LIQUIDITY_SNAPSHOT_INTERVAL_MS);
 
+    console.log(`[Bootstrap] step=writeLiquiditySnapshots phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     await writeLiquiditySnapshots();
+    console.log(`[Bootstrap] step=writeLiquiditySnapshots phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
+    console.log(`[Bootstrap] step=seedAlreadyCrossedReferenceLevels timeframes=3M,6M,1Y phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
+    await seedAlreadyCrossedReferenceLevels(['3M', '6M', '1Y']);
+    console.log(`[Bootstrap] step=seedAlreadyCrossedReferenceLevels timeframes=3M,6M,1Y phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     void runOverdueEventResolver();
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Bootstrap error';
+    console.log(`[PriceDiag] connect_not_reached reason=bootstrap_failed detail=${msg}`);
+    console.error(`[Bootstrap] caught error: ${msg}`);
     appendCollectorLog('COLLECTOR_BOOTSTRAP_ERROR', `Bootstrap failed (${msg}).`, 'warn');
     await stopCollectorRuntime(`Collector bootstrap error: ${msg}`, true);
     if (!collectorShuttingDown) {
@@ -9231,8 +9829,6 @@ process.once('SIGHUP', () => {
 async function startServer() {
   const app = express();
   app.use(express.json());
-  let scannerScanInFlight = false;
-  let scannerScanProgress: { stage: 'contracts' | 'depth' | 'candles' | 'Min1 drill-down'; current: number; total: number; startedAtMs: number } | null = null;
 
   if (process.env.DATABASE_URL) {
     try {
@@ -9243,405 +9839,15 @@ async function startServer() {
     }
   }
 
-  async function runScannerScan(thresholdSettings: ScannerThresholdSettings): Promise<{
-    scanned: number;
-    qualifyingCount: number;
-    eventsFound: number;
-    failed: number;
-    failures: Array<{ instrumentId: string; symbol: string; timeframe: AllCandleTimeframe; error: string }>;
-    pairs: Array<Record<string, unknown>>;
-    events: Array<Record<string, unknown>>;
-  }> {
-    const runId = scannerRunCounter;
-    const runStartedAtMs = Date.now();
-    const runStartedAt = new Date(runStartedAtMs).toISOString();
-    let runStatus: 'ok' | 'error' = 'error';
-    const pairs: Array<Record<string, unknown>> = [];
-        diagnosticTrigger: 'startup_health_reset',
-    const events: Array<Record<string, unknown>> = [];
-    const failures: Array<{ instrumentId: string; symbol: string; timeframe: AllCandleTimeframe; error: string }> = [];
-    console.log(`[Scanner] Start runId=${runId} ts=${runStartedAt}`);
-        diagnosticTrigger: 'startup_health_reset',
-    scannerScanProgress = { stage: 'contracts', current: 0, total: 0, startedAtMs: runStartedAtMs };
-    try {
-    const contractResponse = await fetch(MEXC_CONTRACT_DETAIL_URL, { headers:{Accept:'application/json'}, signal:AbortSignal.timeout(20000) });
-        diagnosticTrigger: 'startup_health_reset',
-    if (!contractResponse.ok) throw new Error(`MEXC contract/detail returned HTTP ${contractResponse.status}`);
-    const contractPayload = await contractResponse.json() as { data?: MexcContractDetail[] | MexcContractDetail };
-    const rawContracts = Array.isArray(contractPayload.data) ? contractPayload.data : contractPayload.data ? [contractPayload.data] : [];
-        diagnosticTrigger: 'startup_health_reset',
-    // Fail closed on malformed/missing classification fields.
-    const contracts = rawContracts.filter((x) => x && typeof x === 'object' && x.typeLabel === 0 && Array.isArray(x.tagIdList) && !x.tagIdList.includes(12));
-    console.log(`[Scanner] Contracts excluded=${rawContracts.length-contracts.length} eligible=${contracts.length}`);
-        diagnosticTrigger: 'startup_health_reset',
-    scannerScanProgress = { ...scannerScanProgress!, current: rawContracts.length, total: rawContracts.length };
-    const tickerResponse = await fetch(MEXC_CONTRACT_TICKER_URL, { headers:{Accept:'application/json'}, signal:AbortSignal.timeout(15000) });
-    if (!tickerResponse.ok) throw new Error(`MEXC contract/ticker returned HTTP ${tickerResponse.status}`);
-        diagnosticTrigger: 'startup_health_reset',
-    const tickerPayload = await tickerResponse.json() as { data?: MexcTickerItem[] | MexcTickerItem };
-    const tickers = Array.isArray(tickerPayload.data) ? tickerPayload.data : tickerPayload.data ? [tickerPayload.data] : [];
-    const tickerMap = new Map(tickers.filter((x) => typeof x.symbol === 'string').map((x) => [x.symbol!.trim(),x]));
-    const candidates = contracts.map((c) => {
-      const symbol = typeof c.symbol === 'string' ? c.symbol.trim() : '';
-      const size = Number(c.contractSize);
-      return { instrumentId:`CRYPTO:${symbol}_PERP`, displaySymbol:symbol.replace(/_/g,''), mexcSymbol:symbol,
-        contractSize:Number.isFinite(size)?size:null, contract:c, ticker:tickerMap.get(symbol) };
-    }).filter((x) => x.mexcSymbol && x.contract.state === 0 && x.contract.apiAllowed !== false && x.ticker);
-    const excludedCount=rawContracts.length-contracts.length;
-    const oiTurnover = candidates.flatMap((x) => {
-      const price=Number(x.ticker!.lastPrice), turnover=Number(x.ticker!.amount24), hold=Number(x.ticker!.holdVol);
-      const oi=x.contractSize!==null && Number.isFinite(price)&&Number.isFinite(hold)?hold*x.contractSize*price:NaN;
-      return Number.isFinite(turnover)&&turnover >= (thresholdSettings.turnoverThreshold??100000)&&Number.isFinite(oi)&&oi >= (thresholdSettings.oiThreshold??100000)
-        ? [{instrumentId:x.instrumentId,displaySymbol:x.displaySymbol,mexcSymbol:x.mexcSymbol,contractSize:x.contractSize,turnover,openInterest:oi}]:[];
-    });
-    console.log(`[Scanner] After OI/Turnover excluded=${excludedCount} qualified=${oiTurnover.length}`);
-    type ScanLiquidityStatus='qualified'|'below_threshold'|'fetch_failed'|'not_checked';
-    const statuses=new Map<string,ScanLiquidityStatus>();
-    const books=new Map<string,{bids:Array<[number,number]>;asks:Array<[number,number]>}>();
-    const now=Date.now();
-    const uncached:typeof oiTurnover=[];
-    for(const c of oiTurnover){const hit=scannerDepthCache.get(c.mexcSymbol);if(hit&&hit.expiresAtMs>now)books.set(c.mexcSymbol,hit);else{scannerDepthCache.delete(c.mexcSymbol);uncached.push(c);}}
-    const liquidityMin=thresholdSettings.liquidityThreshold??100000;
-    const score=(c:typeof oiTurnover[number],b:{bids:Array<[number,number]>;asks:Array<[number,number]>})=>{
-      const usd=(a:Array<[number,number]>)=>a.slice(0,10).reduce((n,[p,v])=>n+p*v*(c.contractSize??0),0);
-      statuses.set(c.mexcSymbol,usd(b.bids)+usd(b.asks)>=liquidityMin?'qualified':'below_threshold');
-    };
-    for(const c of oiTurnover){const b=books.get(c.mexcSymbol);if(b)score(c,b);}
-    scannerScanProgress={...scannerScanProgress!,stage:'depth',current:books.size,total:oiTurnover.length};
-    const cutoff=Date.now()+60000;let lastStart=0;
-    for(const [i,c] of uncached.entries()){
-      const wait=Math.max(0,250-(Date.now()-lastStart));if(Date.now()+wait>=cutoff){for(const x of uncached.slice(i))statuses.set(x.mexcSymbol,'not_checked');break;}
-      if(wait)await new Promise(r=>setTimeout(r,wait));if(Date.now()>=cutoff){for(const x of uncached.slice(i))statuses.set(x.mexcSymbol,'not_checked');break;}
-      lastStart=Date.now();try{
-        const res=await fetch(`${MEXC_CONTRACT_DEPTH_BASE_URL}/${encodeURIComponent(c.mexcSymbol)}?limit=${DEPTH_BOOK_LEVELS}`,{headers:{Accept:'application/json'},signal:AbortSignal.timeout(10000)});
-        if(!res.ok)throw new Error(`HTTP ${res.status}`);
-        const payload=await res.json() as {data?:{bids?:Array<[number|string,number|string]>;asks?:Array<[number|string,number|string]>}};
-        if(!Array.isArray(payload.data?.bids)||!Array.isArray(payload.data?.asks))throw new Error('Invalid depth structure');
-        const b={bids:payload.data.bids.map(([p,v])=>[Number(p),Number(v)] as [number,number]),asks:payload.data.asks.map(([p,v])=>[Number(p),Number(v)] as [number,number])};
-        if(!b.bids.length||!b.asks.length||[...b.bids,...b.asks].some(([p,v])=>!Number.isFinite(p)||!Number.isFinite(v)))throw new Error('Invalid depth values');
-        scannerDepthCache.set(c.mexcSymbol,{...b,expiresAtMs:Date.now()+180000});books.set(c.mexcSymbol,b);score(c,b);
-      }catch{statuses.set(c.mexcSymbol,'fetch_failed');}
-      scannerScanProgress={...scannerScanProgress!,current:Math.min(oiTurnover.length,books.size+statuses.size)};
-    }
-    for(const c of oiTurnover)if(!statuses.has(c.mexcSymbol))statuses.set(c.mexcSymbol,'not_checked');
-    const counts={qualified:0,not_checked:0,below_threshold:0,failed:0};for(const v of statuses.values())counts[v==='fetch_failed'?'failed':v]++;
-    console.log(`[Scanner] After Liquidity qualified=${counts.qualified} not_checked=${counts.not_checked} below_threshold=${counts.below_threshold} failed=${counts.failed}`);
-    const scanCandidates=oiTurnover.map(({turnover:_t,openInterest:_o,...m})=>({...m,liquidityStatus:statuses.get(m.mexcSymbol)!}));
-    const trackedInstruments=scanCandidates.filter(x=>x.liquidityStatus==='qualified');
-    const instrumentIds=trackedInstruments.map(x=>x.instrumentId);
-    const referenceReadStartedAtMs = Date.now();
-    await loadAllReferenceCandlesIntoCache();
-    const referenceRefreshFailures = new Map<string, string>();
-    const referenceRefreshNowMs = Date.now();
-    scannerScanProgress = { ...scannerScanProgress!, stage: 'candles', current: 0, total: trackedInstruments.length };
-    for (const [index, meta] of trackedInstruments.entries()) {
-      const candidate: BackfillCandidate = {
-        instrumentId: meta.instrumentId,
-        mexcSymbol: meta.mexcSymbol,
-      };
-      const pairFailures = await refreshExpiredReferenceCandlesForScan(candidate, referenceRefreshNowMs);
-      for (const [timeframe, message] of pairFailures) {
-        referenceRefreshFailures.set(`${meta.instrumentId}|${timeframe}`, message);
-      }
-      scannerScanProgress = { ...scannerScanProgress!, current: index + 1 };
-    }
-    console.log(`[Scanner] Reference cache read ms=${Date.now() - referenceReadStartedAtMs}`);
-
-    const eventsReadStartedAtMs = Date.now();
-    const recordedEvents = instrumentIds.length === 0
-      ? { rows: [] as Array<{
-          event_id: string;
-          instrument_id: string;
-          symbol: string;
-          timeframe: AllCandleTimeframe;
-          reference_side: ReferenceSide;
-          reference_candle_open_time: Date;
-          reference_level: string;
-          current_price: string | null;
-          event_type: string | null;
-          final_outcome: string | null;
-          lifecycle_state: string | null;
-          detected_at: Date;
-          resolved_at: Date | null;
-        }> }
-      : await pool.query<{
-          event_id: string;
-          instrument_id: string;
-          symbol: string;
-          timeframe: AllCandleTimeframe;
-          reference_side: ReferenceSide;
-          reference_candle_open_time: Date;
-          reference_level: string;
-          current_price: string | null;
-          event_type: string | null;
-          final_outcome: string | null;
-          lifecycle_state: string | null;
-          detected_at: Date;
-          resolved_at: Date | null;
-        }>(
-          `
-            SELECT DISTINCT ON (instrument_id, timeframe)
-              event_id, instrument_id, symbol, timeframe, reference_side,
-              reference_candle_open_time, reference_level, current_price,
-              event_type, final_outcome, lifecycle_state, detected_at, resolved_at
-            FROM (
-              SELECT
-                ae.event_id, ae.instrument_id, i.display_symbol AS symbol,
-                ae.timeframe, ae.reference_side, ae.reference_candle_open_time,
-                ae.reference_level::text AS reference_level,
-                ae.current_price::text AS current_price, ae.event_type,
-                ae.final_outcome, ae.lifecycle_state, ae.detected_at, ae.resolved_at
-              FROM active_events ae
-              JOIN instruments i ON i.instrument_id = ae.instrument_id
-              WHERE ae.instrument_id = ANY($1::varchar[])
-
-              UNION ALL
-
-              SELECT
-                h.event_id, h.instrument_id, i.display_symbol AS symbol,
-                h.timeframe, h.reference_side, h.reference_candle_open_time,
-                h.reference_level::text AS reference_level,
-                COALESCE(h.close_price, h.trigger_price)::text AS current_price,
-                h.event_type, h.final_outcome, NULL::varchar AS lifecycle_state,
-                h.detected_at, h.resolved_at
-              FROM event_history h
-              JOIN instruments i ON i.instrument_id = h.instrument_id
-              WHERE h.instrument_id = ANY($1::varchar[])
-            ) recorded
-            ORDER BY instrument_id, timeframe, detected_at DESC, event_id DESC
-          `,
-          [instrumentIds]
-        );
-    console.log(`[Scanner] Events read ms=${Date.now() - eventsReadStartedAtMs}`);
-
-    const recordedPairKeys = new Set(
-      recordedEvents.rows.map((event) => `${event.instrument_id}|${event.timeframe}`)
-    );
-    const unrecordedPairWindows: Array<{
-      instrumentId: string;
-          diagnosticTrigger: 'collector_shutdown',
-      mexcSymbol: string;
-      timeframe: AllCandleTimeframe;
-      referenceCloseTime: Date;
-          diagnosticTrigger: 'collector_shutdown',
-      referenceHigh: number;
-      referenceLow: number;
-    }> = [];
-          diagnosticTrigger: 'collector_shutdown',
-    for (const meta of trackedInstruments) {
-      for (const timeframe of ALL_CANDLE_TIMEFRAMES) {
-        const pairKey = `${meta.instrumentId}|${timeframe}`;
-          diagnosticTrigger: 'collector_shutdown',
-        if (recordedPairKeys.has(pairKey)) continue;
-
-        const reference = referenceCandlesCache.get(pairKey);
-          diagnosticTrigger: 'collector_shutdown',
-        if (!reference) continue;
-
-        const referenceCloseTimeMs = reference.referenceCandleCloseTimeMs;
-          diagnosticTrigger: 'collector_shutdown',
-        if (!Number.isFinite(referenceCloseTimeMs)) continue;
-        unrecordedPairWindows.push({
-          instrumentId: meta.instrumentId,
-          mexcSymbol: meta.mexcSymbol,
-          timeframe,
-          referenceCloseTime: new Date(referenceCloseTimeMs),
-          referenceHigh: reference.referenceHigh,
-          referenceLow: reference.referenceLow,
-        });
-      }
-    }
-
-    const barsReadStartedAtMs = Date.now();
-    const ageScanAtMs = Date.now();
-    const agePairsByInstrument = new Map<string, typeof unrecordedPairWindows>();
-    for (const pair of unrecordedPairWindows) {
-      const instrumentPairs = agePairsByInstrument.get(pair.instrumentId) ?? [];
-      instrumentPairs.push(pair);
-      agePairsByInstrument.set(pair.instrumentId, instrumentPairs);
-    }
-    const ageInstrumentGroups = Array.from(agePairsByInstrument.values());
-    scannerScanProgress = { ...scannerScanProgress!, stage: 'Min1 drill-down', current: 0, total: ageInstrumentGroups.length };
-    const firstCrossingBars = (await Promise.all(ageInstrumentGroups.map(async (instrumentPairs, index) => {
-      const rows = await Promise.all(instrumentPairs.map(async (pair) => {
-        const firstCross = await findFirstMin1CrossAge(
-          pair.mexcSymbol,
-          pair.timeframe,
-          pair.referenceCloseTime.getTime(),
-          pair.referenceHigh,
-          pair.referenceLow,
-          ageScanAtMs
-        );
-        return {
-          instrument_id: pair.instrumentId,
-          timeframe: pair.timeframe,
-          first_high_bar_open_time: firstCross.high === null ? null : new Date(firstCross.high),
-          first_high_bar_close_time: null,
-          first_low_bar_open_time: firstCross.low === null ? null : new Date(firstCross.low),
-          first_low_bar_close_time: null,
-        };
-      }));
-      scannerScanProgress = { ...scannerScanProgress!, current: index + 1 };
-      return rows;
-    }))).flat();
-    const pairsWithCrossingBars = firstCrossingBars.filter((row) =>
-      row.first_high_bar_open_time !== null || row.first_low_bar_open_time !== null
-    ).length;
-    console.log(`[Scanner] MEXC Min1 Age drill-down rows=${firstCrossingBars.length} pairs=${pairsWithCrossingBars}`);
-    console.log(`[Scanner] Bars read ms=${Date.now() - barsReadStartedAtMs}`);
-
-    const recordedByPair = new Map<string, (typeof recordedEvents.rows)[number]>();
-    for (const event of recordedEvents.rows) {
-      recordedByPair.set(`${event.instrument_id}|${event.timeframe}`, event);
-    }
-    const barsByPair = new Map<string, (typeof firstCrossingBars)[number]>();
-    for (const row of firstCrossingBars) {
-      barsByPair.set(`${row.instrument_id}|${row.timeframe}`, row);
-    }
-
-    for (const meta of trackedInstruments) {
-      for (const timeframe of ALL_CANDLE_TIMEFRAMES) {
-        const pairKey = `${meta.instrumentId}|${timeframe}`;
-        const refreshFailure = referenceRefreshFailures.get(pairKey);
-        if (refreshFailure) {
-          failures.push({
-            instrumentId: meta.instrumentId,
-            symbol: meta.displaySymbol,
-            timeframe,
-            error: refreshFailure,
-          });
-          pairs.push({
-            instrumentId: meta.instrumentId,
-            symbol: meta.displaySymbol,
-            timeframe,
-            scanned: 0,
-            eventsFound: 0,
-            failed: 1,
-            error: refreshFailure,
-          });
-          continue;
-        }
-        try {
-          const reference = referenceCandlesCache.get(pairKey);
-          if (!reference) continue;
-
-          const pairEvents: Array<Record<string, unknown>> = [];
-          const recorded = recordedByPair.get(pairKey);
-          if (recorded) {
-            pairEvents.push({
-              eventId: recorded.event_id,
-              instrumentId: recorded.instrument_id,
-              symbol: recorded.symbol,
-              timeframe: recorded.timeframe,
-              referenceType: recorded.reference_side,
-              referenceLevel: Number(recorded.reference_level),
-              referenceCandleOpenTime: new Date(recorded.reference_candle_open_time).toISOString(),
-              currentPrice: recorded.current_price === null ? null : Number(recorded.current_price),
-              eventType: recorded.event_type,
-              finalOutcome: recorded.final_outcome,
-              lifecycleState: recorded.lifecycle_state,
-              age: new Date(recorded.detected_at).toISOString(),
-              ageApproximate: false,
-            });
-          } else {
-            const firstCrossing = barsByPair.get(pairKey);
-            const firstHighBarOpenTime = firstCrossing?.first_high_bar_open_time ?? null;
-            const firstLowBarOpenTime = firstCrossing?.first_low_bar_open_time ?? null;
-
-            for (const [side, bar, level] of [
-              ['HIGH', firstHighBarOpenTime, reference.referenceHigh],
-              ['LOW', firstLowBarOpenTime, reference.referenceLow],
-            ] as const) {
-              if (!bar) continue;
-              pairEvents.push({
-                instrumentId: meta.instrumentId,
-                symbol: meta.displaySymbol,
-                timeframe,
-                referenceType: side,
-                referenceLevel: level,
-                referenceCandleOpenTime: reference.referenceCandleOpenTimeIso,
-                currentPrice: null,
-                age: new Date(bar).toISOString(),
-                ageApproximate: false,
-              });
-            }
-
-          }
-
-          events.push(...pairEvents);
-          pairs.push({
-            instrumentId: meta.instrumentId,
-            symbol: meta.displaySymbol,
-            timeframe,
-            liquidityStatus: meta.liquidityStatus,
-            scanned: 1,
-            eventsFound: pairEvents.length,
-            failed: 0,
-          });
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          failures.push({
-            instrumentId: meta.instrumentId,
-            symbol: meta.displaySymbol,
-            timeframe,
-            error: message,
-          });
-          pairs.push({
-            instrumentId: meta.instrumentId,
-            symbol: meta.displaySymbol,
-            timeframe,
-            scanned: 0,
-            eventsFound: 0,
-            failed: 1,
-            error: message,
-          });
-        }
-      }
-    }
-
-    for (const meta of scanCandidates.filter(x=>x.liquidityStatus!=='qualified')) pairs.push({instrumentId:meta.instrumentId,symbol:meta.displaySymbol,liquidityStatus:meta.liquidityStatus,scanned:0,eventsFound:0,failed:0});
-    const result = {
-      scanned: pairs.reduce((total, pair) => total + Number(pair.scanned ?? 0), 0),
-      qualifyingCount: counts.qualified,
-      eventsFound: events.length,
-      failed: failures.length,
-      failures,
-      pairs,
-      events,
-    };
-    runStatus = 'ok';
-    return result;
-    } finally {
-      console.log(`[Scanner] Done runId=${runId} ts=${new Date().toISOString()} total=${Date.now() - runStartedAtMs} scanned=${pairs.reduce((total, pair) => total + Number(pair.scanned ?? 0), 0)} events=${events.length} failed=${failures.length} status=${runStatus}`);
-    }
-  }
-
-  // Health endpoint (PRD Section 33 & 39)
-  app.get('/api/v1/health', async (_req, res) => {
-    let dbStatus: 'ok' | 'down' = 'down';
-    try {
-      await pool.query('SELECT 1');
-      dbStatus = 'ok';
-    } catch {
-      dbStatus = 'down';
-    }
-
-    res.status(dbStatus === 'ok' ? 200 : 503).json({
-      api: 'ok',
-      database: dbStatus,
-      utcTime: new Date().toISOString(),
-    });
-  });
-
   async function sendAuthoritativeScannerState(
     res: express.Response,
-    extraPayload?: Record<string, unknown>
+    extraPayload?: Record<string, unknown>,
+    currentPriceOverrides?: Map<string, number>
   ) {
     try {
       const [eventsResult, providersResult, dataQualityResult] = await Promise.all([
         pool.query(`
-          SELECT * FROM (
-            SELECT
+          SELECT
               ae.event_id, ae.instrument_id, i.display_symbol AS symbol,
               ae.market_type, ae.timeframe, ae.reference_side,
               ae.reference_candle_open_time, ae.reference_level,
@@ -9663,38 +9869,7 @@ async function startServer() {
               ORDER BY resolved_at DESC NULLS LAST, detected_at DESC LIMIT 1
             ) history ON TRUE
 
-            UNION ALL
-
-            SELECT
-              h.event_id, h.instrument_id, i.display_symbol AS symbol,
-              h.market_type, h.timeframe, h.reference_side,
-              h.reference_candle_open_time, h.reference_level,
-              h.reference_high, h.reference_low, h.event_candle_open_time AS forming_candle_open_time,
-              h.trigger_price, COALESCE(h.close_price, h.trigger_price) AS current_price,
-              h.final_distance_pct AS distance_pct, h.final_distance_abs AS distance_abs,
-              h.event_type, NULL::varchar AS lifecycle_state, h.final_outcome, h.recross_count,
-              h.detected_at, h.resolved_at AS last_updated_at, h.resolved_at,
-              h.turnover_24h_usd_at_event AS turnover_24h_usd,
-              h.open_interest_usd_at_event AS open_interest_usd,
-              h.open_interest_contracts_at_event AS open_interest_contracts,
-              h.bid_depth_10_usd_at_event AS bid_depth_10_usd,
-              h.ask_depth_10_usd_at_event AS ask_depth_10_usd,
-              h.qualified_at_detection AS is_liquidity_qualified,
-              0::numeric AS scanner_relevance_score, h.source,
-              'HEALTHY'::varchar AS timeframe_health, h.data_quality_at_event AS data_quality,
-              h.event_type AS latest_event_outcome, h.resolved_at AS latest_event_resolved_at
-            FROM (
-              SELECT DISTINCT ON (instrument_id, timeframe) *
-              FROM event_history
-              ORDER BY instrument_id, timeframe, resolved_at DESC NULLS LAST, detected_at DESC
-            ) h
-            JOIN instruments i ON i.instrument_id = h.instrument_id
-            WHERE NOT EXISTS (
-              SELECT 1 FROM active_events ae
-              WHERE ae.instrument_id = h.instrument_id AND ae.timeframe = h.timeframe
-            )
-          ) scanner_events
-          ORDER BY scanner_relevance_score DESC, detected_at DESC
+          ORDER BY detected_at DESC
         `),
         pool.query(`
           SELECT DISTINCT ON (provider, component)
@@ -9731,7 +9906,11 @@ async function startServer() {
       const clusters = computeLiveClusters();
 
       res.json({
-        events: eventsResult.rows,
+        events: eventsResult.rows.map((event: any) => ({
+          ...event,
+          current_price: currentPriceOverrides?.get(event.instrument_id) ?? event.current_price,
+          age: event.detected_at,
+        })),
         clusters,
         providers: providersResult.rows,
         dataQuality: dataQualityResult.rows,
@@ -9758,9 +9937,52 @@ async function startServer() {
     }
   }
 
+
+
   // Initial scanner state endpoint (PRD Sections 17.6, 19.3, 39)
   app.get('/api/v1/scanner/state', async (_req, res) => {
+    const startedAt = Date.now();
+    console.info('[Scanner] state_request_start', { at: new Date(startedAt).toISOString() });
     await sendAuthoritativeScannerState(res);
+    console.info('[Scanner] state_request_end', { ms: Date.now() - startedAt, status: res.statusCode });
+  });
+
+  app.post('/api/v1/scanner/refresh', async (_req, res) => {
+    try {
+      const response = await fetch(MEXC_CONTRACT_TICKER_URL, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!response.ok) throw new Error(`MEXC contract/ticker returned HTTP ${response.status}`);
+
+      const payload = await response.json() as {
+        success?: boolean;
+        code?: number;
+        message?: string;
+        data?: MexcTickerItem[] | MexcTickerItem;
+      };
+      if (payload.success === false || (payload.code !== undefined && payload.code !== 0)) {
+        throw new Error(payload.message || `MEXC contract/ticker code ${payload.code}`);
+      }
+      const tickers = Array.isArray(payload.data) ? payload.data : payload.data ? [payload.data] : [];
+      if (tickers.length === 0) throw new Error('MEXC contract/ticker returned no ticker rows');
+
+      const currentPriceOverrides = new Map<string, number>();
+      for (const ticker of tickers) {
+        const symbol = typeof ticker.symbol === 'string' ? ticker.symbol.trim() : '';
+        const meta = activeInstrumentsByMexcSymbol.get(symbol);
+        const lastPrice = Number(ticker.lastPrice);
+        if (meta && Number.isFinite(lastPrice)) currentPriceOverrides.set(meta.instrumentId, lastPrice);
+      }
+
+      await sendAuthoritativeScannerState(res, {
+        statusRefresh: { updatedAt: new Date().toISOString(), updatedSymbols: currentPriceOverrides.size },
+      }, currentPriceOverrides);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn(`[Scanner] Manual status refresh failed: ${message}`);
+      res.status(502).json({ error: `Status refresh failed: ${message}` });
+    }
   });
 
   app.get('/api/v1/scanner/thresholds', async (_req, res) => {
@@ -9837,80 +10059,6 @@ async function startServer() {
     }
   });
 
-  app.get('/api/v1/scanner/progress', (_req, res) => {
-    if (!scannerScanProgress) return res.json({ scanning: false });
-    return res.json({
-      scanning: true,
-      ...scannerScanProgress,
-      elapsedMs: Date.now() - scannerScanProgress.startedAtMs,
-    });
-  });
-
-  app.post('/api/v1/scanner/scan', async (_req, res) => {
-    if (scannerScanInFlight) {
-      console.log(`[Scanner] Rejected ts=${new Date().toISOString()} reason=409 scan-in-progress`);
-      return res.status(409).json({ error: 'A scan is already running.' });
-    }
-
-    if (!scannerThresholdSettingsReady) {
-      return res.status(503).json({ error: 'Threshold settings storage is unavailable.' });
-    }
-
-    let thresholdSettings: ScannerThresholdSettings;
-    try {
-      thresholdSettings = await readScannerThresholdSettings();
-    } catch (error) {
-      console.error('[Scanner] Threshold settings read failed:', error);
-      return res.status(503).json({ error: 'Threshold settings could not be read.' });
-    }
-    scannerScanInFlight = true;
-    scannerRunCounter += 1;
-    try {
-      const scanStartedAtMs = Date.now();
-      const requestMetrics: ScannerMexcRequestMetrics = {
-        totalRequests: 0,
-        byInterval: { Min1: 0, Min60: 0, Hour4: 0, Day1: 0, Week1: 0, Month1: 0 },
-      };
-      const result = await scannerMexcRequestMetricsContext.run(requestMetrics, () => runScannerScan(thresholdSettings));
-      const elapsedSeconds = Number(((Date.now() - scanStartedAtMs) / 1000).toFixed(3));
-      const mexcRestScan = {
-        ...requestMetrics.byInterval,
-        totalRequests: requestMetrics.totalRequests,
-        elapsedSeconds,
-        target120s: elapsedSeconds <= 120 ? 'YES' : 'NO',
-      };
-      console.log(`[Scanner] Cold scan: Min1=${mexcRestScan.Min1} Min60=${mexcRestScan.Min60} Hour4=${mexcRestScan.Hour4} Day1=${mexcRestScan.Day1} Week1=${mexcRestScan.Week1} Month1=${mexcRestScan.Month1} total_requests=${mexcRestScan.totalRequests} elapsed_seconds=${mexcRestScan.elapsedSeconds} target_120s=${mexcRestScan.target120s}`);
-      const scanResult = { ...result, mexcRestScan };
-      const totalPairs = result.scanned + result.failed;
-      if (totalPairs > 0 && result.failed === totalPairs) {
-        return res.status(503).json({ ...scanResult, error: 'All instrument/timeframe pairs failed to scan.' });
-      }
-      return res.json(scanResult);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const trackedInstruments = Array.from(trackedKlineSymbols)
-        .map((symbol) => activeInstrumentsByMexcSymbol.get(symbol))
-        .filter((meta): meta is ActiveInstrumentMeta => Boolean(meta));
-      const failures = trackedInstruments.flatMap((meta) => ALL_CANDLE_TIMEFRAMES.map((timeframe) => ({
-        instrumentId: meta.instrumentId,
-        symbol: meta.displaySymbol,
-        timeframe,
-        error: message,
-      })));
-      return res.status(503).json({
-        scanned: 0,
-        eventsFound: 0,
-        failed: failures.length,
-        failures,
-        pairs: failures.map((failure) => ({ ...failure, scanned: 0, eventsFound: 0, failed: 1 })),
-        events: [],
-        error: 'Scan could not read the stored scanner data.',
-      });
-    } finally {
-      scannerScanInFlight = false;
-      scannerScanProgress = null;
-    }
-  });
 
   // Reconciliation / manual refresh endpoint (PRD Sections 17.6, 22.3, 39)
   app.post('/api/v1/scanner/reconcile', async (req, res) => {
@@ -9924,6 +10072,7 @@ async function startServer() {
       await updateMexcComponentHealth(comp, 'HEALTHY', {
         errorReason: null,
         providerSessionId: mexcKlineCurrentSessionId,
+        diagnosticTrigger: 'manual_reconcile_api',
       });
       res.json({ ok: true, simulatedRecovery: { component: comp, timeframe: tf } });
       return;
@@ -10255,7 +10404,6 @@ async function startServer() {
           FROM (
             SELECT
               candle_id,
-        diagnosticTrigger: 'manual_reconcile_api',
               instrument_id,
               timeframe,
               candle_open_time,
@@ -14440,7 +14588,8 @@ async function startServer() {
       }
 
       if (mode === 'selftest') {
-        const client = await pool.connect();
+        const client = await connectWithLagDiagnostics();
+        const removeClientErrorListener = attachScannerPgClientError(client);
         try {
           await client.query('BEGIN');
 
@@ -14673,6 +14822,7 @@ async function startServer() {
           await client.query('ROLLBACK').catch(() => { });
           throw selftestErr;
         } finally {
+          removeClientErrorListener();
           client.release();
         }
       }

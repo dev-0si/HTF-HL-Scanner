@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { CANONICAL_TIMEFRAMES, HTFEvent, SortColumn } from '../types/scanner';
 import { useScannerStore } from '../store/useScannerStore';
 import { eventDisplayLabel } from '../events/eventLogic';
+import { formatEventAge } from '../events/ageFormat.ts';
 import {
   ChevronRight,
   ChevronDown,
@@ -42,41 +43,44 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
   const sortColumn = useScannerStore((s) => s.sortColumn);
   const sortDirection = useScannerStore((s) => s.sortDirection);
   const cycleSort = useScannerStore((s) => s.cycleSort);
+  const eventOrderVersion = useScannerStore((s) => s.eventOrderVersion);
+  const liveStoreEvents = useScannerStore((s) => s.events);
+  const liveEventsById = useMemo(() => new Map(liveStoreEvents.map((event) => [event.id, event])), [liveStoreEvents]);
+  const tableEventsById = useMemo(() => new Map(events.map((event) => [event.id, event])), [events]);
+  const visibleEventIdsKey = events.map((event) => event.id).join('|');
 
-  // Relative age ticker updating every 15 seconds per PRD 23.8 & design.md 11.11
+  // Update visible table ages once per second while rows are present.
   const [nowTimestamp, setNowTimestamp] = useState<number>(Date.now());
   useEffect(() => {
+    if (events.length === 0) return;
     const interval = setInterval(() => {
-      setNowTimestamp(Date.now());
-    }, 15000);
+      if (!document.hidden) setNowTimestamp(Date.now());
+    }, 1000);
     return () => clearInterval(interval);
-  }, []);
+  }, [events.length]);
 
   // Expandable clusters state: set of cluster names currently expanded
   const [expandedClusters, setExpandedClusters] = useState<Record<string, boolean>>({});
-  const [showLiquidityAmount, setShowLiquidityAmount] = useState(false);
-  const liquidityClickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const currentPriceChanges = useRef(new Map<string, { price: number; direction: 'up' | 'down' | null }>());
+
+  useEffect(() => {
+    for (const event of events) {
+      const previousPriceState = currentPriceChanges.current.get(event.id);
+      const direction = previousPriceState
+        ? event.currentPrice > previousPriceState.price
+          ? 'up'
+          : event.currentPrice < previousPriceState.price
+            ? 'down'
+            : previousPriceState.direction
+        : null;
+      currentPriceChanges.current.set(event.id, { price: event.currentPrice, direction });
+    }
+  }, [events]);
 
   // Cycle sorting: Ascending -> Descending -> Scanner Relevance
   const handleSortClick = (col: SortColumn) => {
     cycleSort(col);
   };
-  const handleLiquidityClick = () => {
-    if (liquidityClickTimer.current) clearTimeout(liquidityClickTimer.current);
-    liquidityClickTimer.current = setTimeout(() => {
-      cycleSort('liquidity');
-      liquidityClickTimer.current = null;
-    }, 500);
-  };
-  const handleLiquidityDoubleClick = () => {
-    if (liquidityClickTimer.current) clearTimeout(liquidityClickTimer.current);
-    liquidityClickTimer.current = null;
-    setShowLiquidityAmount((value) => !value);
-  };
-  useEffect(() => () => {
-    if (liquidityClickTimer.current) clearTimeout(liquidityClickTimer.current);
-  }, []);
 
   // Helper: Format price with intelligent precision
   const formatPrice = (price: number): string => {
@@ -99,25 +103,10 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
     return val.toString();
   };
 
-  // Helper: Calculate relative age (e.g., 12s, 4m, 2h) updating every 15 seconds
-  const formatAge = (isoTimestamp?: string): string => {
-    if (!isoTimestamp) return '—';
-    const elapsedMs = Math.max(0, nowTimestamp - new Date(isoTimestamp).getTime());
-    const suffix = ' ago';
-    const seconds = Math.floor(elapsedMs / 1000);
-    if (seconds < 60) return `${Math.max(1, seconds)}s${suffix}`;
-    const minutes = Math.floor(seconds / 60);
-    if (minutes < 60) return `${minutes}m${suffix}`;
-    const hours = Math.floor(minutes / 60);
-    if (hours < 24) return `${hours}h${suffix}`;
-    const days = Math.floor(hours / 24);
-    return `${days}d${suffix}`;
-  };
-
   // Sorted events based on 3-state sort cycle
-  const sortedEvents = useMemo(() => {
+  const sortedEventIds = useMemo(() => {
     if (!sortColumn || sortDirection === 'default') {
-      return events; // Default: Scanner relevance order from the filter service.
+      return events.map((event) => event.id); // Default order is already set by the filter service.
     }
 
     const mult = sortDirection === 'asc' ? 1 : -1;
@@ -141,13 +130,6 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
           return mult * (CANONICAL_TIMEFRAMES.indexOf(a.timeframe) - CANONICAL_TIMEFRAMES.indexOf(b.timeframe));
         case 'price':
           return compareOptionalNumber(a.currentPrice, b.currentPrice);
-        case 'distance':
-          return compareOptionalNumber(a.deltaPct, b.deltaPct);
-        case 'liquidity': {
-          const depthA = showLiquidityAmount ? a.liquidityAmountUsd : a.orderBookImbalance?.bidDepthPct;
-          const depthB = showLiquidityAmount ? b.liquidityAmountUsd : b.orderBookImbalance?.bidDepthPct;
-          return compareOptionalNumber(depthA, depthB);
-        }
         case 'oi': {
           return compareOptionalNumber(a.openInterestUsd, b.openInterestUsd);
         }
@@ -156,23 +138,29 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
           const turnB = b.turnover24hUsd ?? b.volume24hUsd;
           return compareOptionalNumber(turnA, turnB);
         }
-        case 'age':
-          // Age is elapsed time, so ascending means newest first and descending means oldest first.
+        case 'age': {
+          // Age ordering is equivalent to detected-time ordering; live ticks do not reorder rows.
+          const inverseAgeTimestamp = (age?: string | null) => {
+            if (!age) return null;
+            const ageTimestamp = new Date(age).getTime();
+            return Number.isFinite(ageTimestamp) ? -ageTimestamp : null;
+          };
           return compareOptionalNumber(
-            Number.isFinite(new Date(a.timestamp).getTime())
-              ? nowTimestamp - new Date(a.timestamp).getTime()
-              : null,
-            Number.isFinite(new Date(b.timestamp).getTime())
-              ? nowTimestamp - new Date(b.timestamp).getTime()
-              : null,
+            inverseAgeTimestamp(a.age),
+            inverseAgeTimestamp(b.age),
           );
+        }
         case 'status':
           return mult * a.status.localeCompare(b.status);
         default:
           return 0;
       }
-    });
-  }, [events, sortColumn, sortDirection, showLiquidityAmount, nowTimestamp]);
+    }).map((event) => event.id);
+  }, [visibleEventIdsKey, eventOrderVersion, sortColumn, sortDirection]);
+  const sortedEvents = useMemo(
+    () => sortedEventIds.map((id) => liveEventsById.get(id) ?? tableEventsById.get(id)).filter((event): event is HTFEvent => Boolean(event)),
+    [sortedEventIds, liveEventsById, tableEventsById],
+  );
 
   // Group events into Clusters for Expandable Cluster Rows
   // Replaces inline pill tags with expandable rows that group member events
@@ -203,7 +191,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
     const standaloneEvents = sortedEvents.filter((e) => !groupedEventIds.has(e.id));
 
     return { multiClusters, standaloneEvents };
-  }, [sortedEvents]);
+  }, [sortedEventIds, eventOrderVersion]);
 
   const toggleCluster = (clusterName: string) => {
     setExpandedClusters((prev) => ({
@@ -242,7 +230,8 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
   };
 
   // Render a single event row
-  const renderRow = (evt: HTFEvent, rowNumber: number, isIndented = false) => {
+  const renderRow = (rowEvent: HTFEvent, rowNumber: number, isIndented = false) => {
+    const evt = liveEventsById.get(rowEvent.id) ?? rowEvent;
     const isSelected = selectedEventId === evt.id;
     const previousPriceState = currentPriceChanges.current.get(evt.id);
     const priceDirection = previousPriceState
@@ -252,12 +241,8 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
           ? 'down'
           : previousPriceState.direction
       : null;
-    currentPriceChanges.current.set(evt.id, { price: evt.currentPrice, direction: priceDirection });
-
     const oiVal = evt.openInterestUsd;
     const turnoverVal = evt.turnover24hUsd ?? evt.volume24hUsd;
-    const bidDepth = evt.orderBookImbalance?.bidDepthPct;
-    const askDepth = evt.orderBookImbalance?.askDepthPct;
 
     return (
       <tr
@@ -324,50 +309,22 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
           </div>
         </td>
 
-        {/* 6. Distance: % from the level */}
-        <td className="py-2 px-3 font-mono-nums tabular-nums">
-          <span
-            className={`font-semibold ${
-              (evt.deltaPct ?? 0) >= 0 ? 'text-[#34D399]' : 'text-[#F87171]'
-            }`}
-          >
-            {evt.deltaPct === undefined ? 'UNVERIFIED' : evt.deltaPct >= 0 ? `+${evt.deltaPct.toFixed(2)}%` : `${evt.deltaPct.toFixed(2)}%`}
-          </span>
-        </td>
-
-        {/* 7. Liquidity: orderbook depth breakdown */}
-        <td className="py-2 px-3">
-          <div className="flex flex-col text-xs font-mono-nums">
-            <span className="text-[#d4e4fa]">
-              {showLiquidityAmount
-                ? (evt.liquidityAmountUsd === undefined ? '—' : `$${formatCompact(evt.liquidityAmountUsd)}`)
-                : (bidDepth === undefined || askDepth === undefined ? '—' : `${bidDepth.toFixed(1)}% / ${askDepth.toFixed(1)}%`)}
-            </span>
-            {!showLiquidityAmount && bidDepth !== undefined && askDepth !== undefined && (
-              <div className="w-16 h-1 rounded-full bg-[#1E3A63] flex overflow-hidden mt-0.5">
-                <div className="bg-[#34D399] h-full" style={{ width: `${bidDepth}%` }} />
-                <div className="bg-[#F87171] h-full" style={{ width: `${askDepth}%` }} />
-              </div>
-            )}
-          </div>
-        </td>
-
-        {/* 8. OI: monetary Open Interest formatted with K/M/B */}
+        {/* 6. OI: monetary Open Interest formatted with K/M/B */}
         <td className="py-2 px-3 font-mono-nums tabular-nums text-white">
           {oiVal === undefined ? 'UNVERIFIED' : `$${formatCompact(oiVal)}`}
         </td>
 
-        {/* 9. Turnover: monetary trading volume formatted with K/M/B */}
+        {/* 7. Turnover: monetary trading volume formatted with K/M/B */}
         <td className="py-2 px-3 font-mono-nums tabular-nums font-medium text-white">
           {turnoverVal === undefined ? 'UNVERIFIED' : `$${formatCompact(turnoverVal)}`}
         </td>
 
-        {/* 10. Age: relative time (12s, 4m) updating every 10 to 30s */}
+        {/* 8. Age: relative time (12s, 4m) updating every 10 to 30s */}
         <td className="py-2 px-3 font-mono-nums text-xs text-[#8d90a0]">
-          {formatAge(evt.timestamp)}
+          {formatEventAge(evt.age, nowTimestamp)}
         </td>
 
-        {/* 11. Status: a dot plus text */}
+        {/* 9. Status: a dot plus text */}
         <td className="py-2 px-3">
           <div className="flex items-center gap-1.5">
             <span
@@ -439,7 +396,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                   isSelected
                     ? 'bg-[#183D6F] border-[#38BDF8] shadow-md ring-1 ring-[#38BDF8]/40'
                     : 'bg-[#0F284B] border-[#1E3A63] hover:border-[#2A4B7C]'
-                  } ${evt.isNewArrival ? 'border-l-2 border-l-[#38BDF8]' : ''} ${isLoading ? 'opacity-40' : ''}`}
+                  } ${evt.isNewArrival ? 'border-l-2 border-l-[#38BDF8]' : ''}`}
               >
                 {/* Header: Symbol + Event + Timeframe */}
                 <div className="flex items-center justify-between pb-2 border-b border-[#1E3A63]/60">
@@ -504,17 +461,6 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                     </span>
                   </div>
 
-                  <div className="text-right">
-                    <span className="text-[#8d90a0] block text-[10px]">Distance</span>
-                    <span
-                      className={`font-mono-nums font-semibold text-sm ${
-                        (evt.deltaPct ?? 0) >= 0 ? 'text-[#34D399]' : 'text-[#F87171]'
-                      }`}
-                    >
-                      {evt.deltaPct === undefined ? 'UNVERIFIED' : evt.deltaPct >= 0 ? `+${evt.deltaPct.toFixed(2)}%` : `${evt.deltaPct.toFixed(2)}%`}
-                    </span>
-                  </div>
-
                   <div>
                     <span className="text-[#8d90a0] block text-[10px]">Turnover / OI</span>
                     <span className="font-mono-nums text-[#d4e4fa]">
@@ -525,7 +471,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                   <div className="text-right">
                     <span className="text-[#8d90a0] block text-[10px]">Age</span>
                     <span className="font-mono-nums text-[#8d90a0]">
-                      {formatAge(evt.timestamp)}
+                      {formatEventAge(evt.age, nowTimestamp)}
                     </span>
                   </div>
                 </div>
@@ -602,27 +548,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                 {renderSortIndicator('price')}
               </th>
 
-              {/* Column 6: Distance */}
-              <th
-                onClick={() => handleSortClick('distance')}
-                className="py-2.5 px-3 cursor-pointer hover:text-white transition-colors sticky top-0 bg-[#08162B]"
-              >
-                <span>Distance</span>
-                {renderSortIndicator('distance')}
-              </th>
-
-              {/* Column 7: Liquidity */}
-              <th
-                onClick={handleLiquidityClick}
-                onDoubleClick={handleLiquidityDoubleClick}
-                title="Click to sort; double-click to toggle display"
-                className="py-2.5 px-3 cursor-pointer hover:text-white transition-colors sticky top-0 bg-[#08162B]"
-              >
-                <span>Liquidity</span>
-                {renderSortIndicator('liquidity')}
-              </th>
-
-              {/* Column 8: OI */}
+              {/* Column 6: OI */}
               <th
                 onClick={() => handleSortClick('oi')}
                 className="py-2.5 px-3 cursor-pointer hover:text-white transition-colors sticky top-0 bg-[#08162B]"
@@ -631,7 +557,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                 {renderSortIndicator('oi')}
               </th>
 
-              {/* Column 9: Turnover */}
+              {/* Column 7: Turnover */}
               <th
                 onClick={() => handleSortClick('turnover')}
                 className="py-2.5 px-3 cursor-pointer hover:text-white transition-colors sticky top-0 bg-[#08162B]"
@@ -640,7 +566,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                 {renderSortIndicator('turnover')}
               </th>
 
-              {/* Column 10: Age */}
+              {/* Column 8: Age */}
               <th
                 onClick={() => handleSortClick('age')}
                 className="py-2.5 px-3 cursor-pointer hover:text-white transition-colors sticky top-0 bg-[#08162B]"
@@ -649,7 +575,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                 {renderSortIndicator('age')}
               </th>
 
-              {/* Column 11: Status */}
+              {/* Column 9: Status */}
               <th
                 onClick={() => handleSortClick('status')}
                 className="py-2.5 px-3 cursor-pointer hover:text-white transition-colors sticky top-0 bg-[#08162B]"
@@ -661,10 +587,10 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
           </thead>
 
           {/* Table Body */}
-          <tbody className={`divide-y divide-[#1E3A63]/50 ${isLoading && events.length > 0 ? 'opacity-40' : ''}`}>
+          <tbody className="divide-y divide-[#1E3A63]/50">
             {events.length === 0 && !isLoading ? (
               <tr>
-                <td colSpan={11} className="py-16 text-center text-[#8d90a0]">
+                <td colSpan={9} className="py-16 text-center text-[#8d90a0]">
                   <div className="flex flex-col items-center justify-center gap-3">
                     <div className="w-10 h-10 rounded-full bg-[#0F284B] border border-[#1E3A63] flex items-center justify-center text-[#8d90a0]">
                       ✕
@@ -702,7 +628,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                         className="bg-[#0C2444] hover:bg-[#102F59] transition-colors cursor-pointer border-t-2 border-[#1E3A63] border-b border-[#2A4B7C]/60 select-none"
                       >
                         <td className="w-10 py-2.5 px-2 text-right font-mono-nums text-xs text-[#8d90a0] tabular-nums">{clusterRowNumber}</td>
-                        <td colSpan={10} className="py-2.5 px-3">
+                        <td colSpan={8} className="py-2.5 px-3">
                           <div className="flex items-center justify-between gap-4">
                             <div className="flex items-center gap-2.5">
                               <button
@@ -753,7 +679,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                         </td>
                       </tr>
 
-                      {/* Expanded Child Event Rows (same 11-column order as table) */}
+                      {/* Expanded Child Event Rows (same 9-column order as table) */}
                       {isExpanded && members.map((member) => renderRow(member, ++displayRowNumber, true))}
                     </React.Fragment>
                   );
@@ -768,8 +694,8 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
         {isLoading && (
           <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-[38px] z-10">
             {Array.from({ length: 8 }, (_, row) => (
-              <div key={`table-skeleton-${row}`} className="grid h-10 animate-pulse grid-cols-[2.5rem_minmax(7rem,1.4fr)_minmax(7rem,1fr)_minmax(4rem,0.6fr)_repeat(4,minmax(5rem,1fr))_minmax(6rem,1.1fr)_minmax(5rem,0.9fr)_minmax(5rem,0.8fr)] items-center border-b border-[#1E3A63]/50 px-2">
-                {Array.from({ length: 11 }, (_, column) => (
+              <div key={`table-skeleton-${row}`} className="grid h-10 animate-pulse grid-cols-[2.5rem_minmax(7rem,1.4fr)_minmax(7rem,1fr)_minmax(4rem,0.6fr)_repeat(2,minmax(5rem,1fr))_minmax(6rem,1.1fr)_minmax(5rem,0.9fr)_minmax(5rem,0.8fr)] items-center border-b border-[#1E3A63]/50 px-2">
+                {Array.from({ length: 9 }, (_, column) => (
                   <span key={`table-skeleton-${row}-${column}`} className={`mx-2 h-3 rounded bg-[#1E3A63] ${column === 0 ? 'w-4' : column === 1 ? 'w-4/5' : column === 2 ? 'w-3/4' : 'w-2/3'}`} />
                 ))}
               </div>

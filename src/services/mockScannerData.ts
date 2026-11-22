@@ -24,11 +24,7 @@ export const INITIAL_MOCK_EVENTS: HTFEvent[] = [
     timestamp: new Date(Date.now() - 14000).toISOString(),
     relativeTime: '14s',
     isPinned: true,
-    structureNotes: 'Clean daily break above August liquidity pool at $68,450. Open interest expansion indicates aggressive buy absorption with completed daily candle close above reference High.',
-    orderBookImbalance: {
-      bidDepthPct: 62,
-      askDepthPct: 38,
-    },
+    structureNotes: 'Clean daily break above August price pool at $68,450. Open interest expansion indicates aggressive buy absorption with completed daily candle close above reference High.',
     multiTimeframeStatus: {
       '4H': 'Bullish',
       'D': 'Breakout',
@@ -62,10 +58,6 @@ export const INITIAL_MOCK_EVENTS: HTFEvent[] = [
     isPinned: false,
     isNewArrival: true,
     structureNotes: 'Immediate crossing of 4H High level at $3,540. Candle is currently forming; event remains pending until 4H candle closes to confirm Break vs Sweep.',
-    orderBookImbalance: {
-      bidDepthPct: 58,
-      askDepthPct: 42,
-    },
     multiTimeframeStatus: {
       '4H': 'Breakout',
       'D': 'Bullish',
@@ -98,10 +90,6 @@ export const INITIAL_MOCK_EVENTS: HTFEvent[] = [
     relativeTime: '1m',
     isPinned: true,
     structureNotes: 'Decisive Weekly expansion piercing the multi-week compression high at $184.50. Candle closed above the level confirming weekly high break.',
-    orderBookImbalance: {
-      bidDepthPct: 67,
-      askDepthPct: 33,
-    },
     multiTimeframeStatus: {
       '4H': 'Bullish',
       'D': 'Bullish',
@@ -128,16 +116,12 @@ export const INITIAL_MOCK_EVENTS: HTFEvent[] = [
     volumeSpikeRatio: 3.1,
     openInterestDeltaPct: -2.4,
     fundingRatePct: 0.005,
-    clusterConfluence: ['4H Equal Highs Sweep', 'Liquidity Wick Rejection', 'Negative Delta Divergence'],
+    clusterConfluence: ['4H Equal Highs Sweep', 'Wick Rejection', 'Negative Delta Divergence'],
     confluenceScore: 4,
     timestamp: new Date(Date.now() - 165000).toISOString(),
     relativeTime: '2m',
     isPinned: false,
     structureNotes: 'Price spiked above prior 4H High to $28.75 and retreated back below $28.50. Currently tracking as a High Sweep pending 4H candle close.',
-    orderBookImbalance: {
-      bidDepthPct: 39,
-      askDepthPct: 61,
-    },
     multiTimeframeStatus: {
       '4H': 'Bearish',
       'D': 'Ranging',
@@ -170,10 +154,6 @@ export const INITIAL_MOCK_EVENTS: HTFEvent[] = [
     relativeTime: '4m',
     isPinned: false,
     structureNotes: 'Daily low breach through 1.0825 institutional demand block. Daily session finalized with close below reference Low, confirming Low Break.',
-    orderBookImbalance: {
-      bidDepthPct: 44,
-      askDepthPct: 56,
-    },
     multiTimeframeStatus: {
       '4H': 'Bearish',
       'D': 'Breakout',
@@ -206,10 +186,6 @@ export const INITIAL_MOCK_EVENTS: HTFEvent[] = [
     relativeTime: '5m',
     isPinned: false,
     structureNotes: 'Price spiked below 4H Low to 1.2928 and rebounded back above 1.2940. Pending final Low Sweep confirmation at 4H candle close.',
-    orderBookImbalance: {
-      bidDepthPct: 61,
-      askDepthPct: 39,
-    },
     multiTimeframeStatus: {
       '4H': 'Bullish',
       'D': 'Ranging',
@@ -242,10 +218,6 @@ export const INITIAL_MOCK_EVENTS: HTFEvent[] = [
     relativeTime: '8m',
     isPinned: true,
     structureNotes: 'Weekly candle closed at fresh highs above the previous Weekly High at $2,685. Validated institutional accumulation and trend expansion.',
-    orderBookImbalance: {
-      bidDepthPct: 68,
-      askDepthPct: 32,
-    },
     multiTimeframeStatus: {
       'D': 'Bullish',
       'W': 'Breakout',
@@ -279,10 +251,6 @@ export const INITIAL_MOCK_EVENTS: HTFEvent[] = [
     relativeTime: '10m',
     isPinned: false,
     structureNotes: 'Completed monthly candle closed well above 5,750 previous Monthly High. Structural continuation on broad market breadth.',
-    orderBookImbalance: {
-      bidDepthPct: 58,
-      askDepthPct: 42,
-    },
     multiTimeframeStatus: {
       'W': 'Bullish',
       'M': 'Breakout',
@@ -315,10 +283,6 @@ export const INITIAL_MOCK_EVENTS: HTFEvent[] = [
     relativeTime: '14m',
     isPinned: false,
     structureNotes: 'Quarterly calendar period candle closed definitively above previous 3M High at 20,100, finalizing High Break confirmation.',
-    orderBookImbalance: {
-      bidDepthPct: 64,
-      askDepthPct: 36,
-    },
     multiTimeframeStatus: {
       'M': 'Bullish',
       '3M': 'Breakout',
@@ -351,10 +315,6 @@ export const INITIAL_MOCK_EVENTS: HTFEvent[] = [
     relativeTime: '18m',
     isPinned: false,
     structureNotes: '6M calendar period closed above previous multi-year High at 151.90. Macro carry divergence confirmed.',
-    orderBookImbalance: {
-      bidDepthPct: 57,
-      askDepthPct: 43,
-    },
     multiTimeframeStatus: {
       'W': 'Bullish',
       'M': 'Bullish',
@@ -388,10 +348,6 @@ export const INITIAL_MOCK_EVENTS: HTFEvent[] = [
     relativeTime: '24m',
     isPinned: false,
     structureNotes: 'Decisive Yearly low penetration below $67.50 reference level, with multi-month continuation.',
-    orderBookImbalance: {
-      bidDepthPct: 41,
-      askDepthPct: 59,
-    },
     multiTimeframeStatus: {
       'M': 'Bearish',
       '3M': 'Bearish',
@@ -424,10 +380,6 @@ export const INITIAL_MOCK_EVENTS: HTFEvent[] = [
     relativeTime: '30m',
     isPinned: false,
     structureNotes: 'Price wicked down through Daily Low to $10.65 before snapping back above $10.80. Pending Daily close to finalize Low Sweep outcome.',
-    orderBookImbalance: {
-      bidDepthPct: 63,
-      askDepthPct: 37,
-    },
     multiTimeframeStatus: {
       '4H': 'Bullish',
       'D': 'Ranging',
@@ -459,7 +411,6 @@ export const SIMULATED_NEW_CANDIDATES: Omit<HTFEvent, 'id' | 'timestamp' | 'rela
     clusterConfluence: ['4H High Breach', 'Layer 1 Beta Outperformance', 'DEX Volume Influx'],
     confluenceScore: 5,
     structureNotes: 'Instant crossing of previous 4H High at $2.15. Price is advancing with heavy volume; awaiting 4H candle close for confirmation.',
-    orderBookImbalance: { bidDepthPct: 71, askDepthPct: 29 },
     multiTimeframeStatus: {
       '4H': 'Breakout',
       'D': 'Bullish',
@@ -488,7 +439,6 @@ export const SIMULATED_NEW_CANDIDATES: Omit<HTFEvent, 'id' | 'timestamp' | 'rela
     clusterConfluence: ['Daily Low Cross', 'Commodity Price Softness', 'RBA Hold Assessment'],
     confluenceScore: 4,
     structureNotes: 'Price moved below yesterday Daily Low at 0.6620. Pending Daily close to confirm Break vs Sweep.',
-    orderBookImbalance: { bidDepthPct: 42, askDepthPct: 58 },
     multiTimeframeStatus: {
       '4H': 'Bearish',
       'D': 'Breakout',
@@ -514,10 +464,9 @@ export const SIMULATED_NEW_CANDIDATES: Omit<HTFEvent, 'id' | 'timestamp' | 'rela
     volumeSpikeRatio: 3.6,
     openInterestDeltaPct: -3.1,
     fundingRatePct: 0.009,
-    clusterConfluence: ['Weekly Range High Sweep', 'Retail Liquidity Wick', 'Funding Mean Reversion'],
+    clusterConfluence: ['Weekly Range High Sweep', 'Retail Wick', 'Funding Mean Reversion'],
     confluenceScore: 4,
     structureNotes: 'Punctured Weekly High to $0.1482 before retreating. Live and awaiting weekly candle close.',
-    orderBookImbalance: { bidDepthPct: 40, askDepthPct: 60 },
     multiTimeframeStatus: {
       '4H': 'Ranging',
       'D': 'Ranging',
@@ -546,7 +495,6 @@ export const SIMULATED_NEW_CANDIDATES: Omit<HTFEvent, 'id' | 'timestamp' | 'rela
     clusterConfluence: ['3M Calendar High Breach', 'Grid Infrastructure Demand', 'Smelter Capacity Tightness'],
     confluenceScore: 5,
     structureNotes: 'Active crossing above previous 3-Month calendar high. Awaiting quarter candle close for Break confirmation.',
-    orderBookImbalance: { bidDepthPct: 65, askDepthPct: 35 },
     multiTimeframeStatus: {
       'M': 'Bullish',
       '3M': 'Breakout',
@@ -572,10 +520,9 @@ export const SIMULATED_NEW_CANDIDATES: Omit<HTFEvent, 'id' | 'timestamp' | 'rela
     volumeSpikeRatio: 2.2,
     openInterestDeltaPct: -1.5,
     fundingRatePct: undefined,
-    clusterConfluence: ['6M Multi-Year Low Sweep', 'Macro Yield Floor', 'Global Liquidity Inflection'],
+    clusterConfluence: ['6M Multi-Year Low Sweep', 'Macro Yield Floor', 'Global Macro Inflection'],
     confluenceScore: 5,
     structureNotes: 'Breached 6M calendar low to 99.85 and recovered back above 100.20. Live awaiting 6M period close.',
-    orderBookImbalance: { bidDepthPct: 62, askDepthPct: 38 },
     multiTimeframeStatus: {
       'M': 'Bullish',
       '3M': 'Ranging',

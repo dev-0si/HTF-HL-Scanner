@@ -7,6 +7,8 @@ import {
   ChevronLeft,
 } from 'lucide-react';
 import { EventChart } from './EventChart';
+import { eventDisplayLabel } from '../events/eventLogic';
+import { formatEventAge } from '../events/ageFormat.ts';
 
 interface EventDetailDrawerProps {
   event: HTFEvent | null;
@@ -117,9 +119,6 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
   const turnoverVal = event.turnover24hUsd ?? event.volume24hUsd;
   const oiVal = event.openInterestUsd;
   const absoluteDistance = Math.abs(event.currentPrice - event.referenceLevel);
-  const bidDepth = event.orderBookImbalance?.bidDepthPct;
-  const askDepth = event.orderBookImbalance?.askDepthPct;
-
   const referenceHigh =
     refSide === 'HIGH'
       ? `$${formatPrice(event.referenceLevel)}`
@@ -129,13 +128,11 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
       ? `$${formatPrice(event.referenceLevel)}`
       : '—';
 
-  const statusText = 'Completed';
-  const outcomeLabels: Record<string, string> = {
-    'HIGH BREAK': 'High Break',
-    'HIGH SWEEP': 'High Sweep',
-    'LOW BREAK': 'Low Break',
-    'LOW SWEEP': 'Low Sweep',
-  };
+  const statusText = eventDisplayLabel(
+    event.referenceType,
+    event.lifecycleState,
+    undefined
+  );
 
   return (
     <>
@@ -172,8 +169,6 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5 text-xs text-[#38BDF8] font-mono-nums font-medium">
-              <span>{event.latestEventOutcome ? outcomeLabels[event.latestEventOutcome] ?? '—' : '—'}</span>
-              <span className="text-[#8d90a0]">·</span>
               <span>{event.timeframe}</span>
               <span className="text-[#8d90a0]">·</span>
               <span className="text-[#c3c6d7]">{tfFullName}</span>
@@ -205,8 +200,6 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
                 className={`w-2 h-2 rounded-full shrink-0 ${
                   event.status === 'pending'
                     ? 'bg-[#fbbf24] animate-pulse'
-                    : event.status === 'stale'
-                    ? 'bg-[#F59E0B]'
                     : 'bg-[#10B981]'
                 }`}
               />
@@ -214,8 +207,6 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
                 className={
                   event.status === 'pending'
                     ? 'text-[#fbbf24] font-semibold'
-                    : event.status === 'stale'
-                    ? 'text-[#F59E0B] font-medium'
                     : 'text-[#34D399] font-medium'
                 }
               >
@@ -232,7 +223,7 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
           {/* ============================================================== */}
           {/* 4. COMPACT TECHNICAL METRICS (design.md Section 18)            */}
           {/*    Fields: HTF Level, Current Price, Distance to Level,        */}
-          {/*    Liquidity, Open Interest, Turnover                          */}
+          {/*    Open Interest, Turnover                                     */}
           {/* ============================================================== */}
           <div className="rounded bg-[#08162B] border border-[#1E3A63] divide-y divide-[#1E3A63]/60">
             <div className="px-3 py-2 flex items-center justify-between">
@@ -263,13 +254,6 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
                 <span className="text-[#8d90a0] font-normal">
                   (${formatPrice(absoluteDistance)})
                 </span>
-              </span>
-            </div>
-
-            <div className="px-3 py-2 flex items-center justify-between">
-              <span className="text-[#8d90a0]">Liquidity</span>
-              <span className="font-mono-nums text-[#d4e4fa]">
-                {bidDepth === undefined || askDepth === undefined ? '-' : `${bidDepth}% / ${askDepth}%`}
               </span>
             </div>
 
@@ -347,23 +331,16 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
                 </div>
 
                 <div className="py-1.5 flex items-center justify-between">
-                  <span className="text-[#8d90a0]">Depth / Liquidity</span>
+                  <span className="text-[#8d90a0]">Age</span>
                   <span className="font-mono-nums text-white">
-                    {bidDepth === undefined || askDepth === undefined ? '-' : `${bidDepth}% Bid / ${askDepth}% Ask`}
-                  </span>
-                </div>
-
-                <div className="py-1.5 flex items-center justify-between">
-                  <span className="text-[#8d90a0]">Event Timestamp</span>
-                  <span className="font-mono-nums text-white">
-                    {new Date(event.timestamp).toISOString().replace('T', ' ').substring(0, 19)} UTC
+                    {formatEventAge(event.age)}
                   </span>
                 </div>
 
                 <div className="py-1.5 flex items-center justify-between">
                   <span className="text-[#8d90a0]">Last Update</span>
                   <span className="font-mono-nums text-white">
-                    {event.relativeTime} ago
+                    {formatEventAge(event.timestamp)}
                   </span>
                 </div>
 
@@ -387,13 +364,6 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
                 <div className="py-1.5 flex items-center justify-between">
                   <span className="text-[#8d90a0]">Timeframe Health</span>
                   <span className="font-mono-nums text-[#34D399]">HEALTHY</span>
-                </div>
-
-                <div className="py-1.5 flex items-center justify-between">
-                  <span className="text-[#8d90a0]">Freshness</span>
-                  <span className="font-mono-nums text-[#34D399]">
-                    {event.status === 'stale' ? 'STALE' : 'FRESH'}
-                  </span>
                 </div>
 
                 <div className="py-1.5 flex items-center justify-between">

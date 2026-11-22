@@ -21,7 +21,7 @@ export const CANONICAL_EVENT_TYPES = [
 ] as const;
 export type EventType = typeof CANONICAL_EVENT_TYPES[number];
 
-export type EventStatus = 'pending' | 'confirmed' | 'stale';
+export type EventStatus = 'pending' | 'confirmed';
 
 export interface PricePoint {
   time: string;
@@ -39,10 +39,8 @@ export interface HTFEvent {
   timeframe: Timeframe;
   eventType?: EventType;
   lifecycleState?: string | null;
-  isLiquidityQualified?: boolean;
   latestEventOutcome?: EventType;
   latestEventResolvedAt?: string;
-  liquidityAmountUsd?: number;
   status: EventStatus;
   referenceLevel: number;
   referenceType?: 'HIGH' | 'LOW';
@@ -54,7 +52,6 @@ export interface HTFEvent {
   lastUpdatedAt?: string;
   provider?: string;
   timeframeHealth?: string;
-  dataQuality?: DataQualityState;
   volume24hUsd?: number; // 24h Turnover in USD
   turnover24hUsd?: number; // monetary trading value
   openInterestUsd?: number; // monetary open interest equivalent
@@ -64,14 +61,11 @@ export interface HTFEvent {
   clusterConfluence?: string[];
   confluenceScore?: number; // 1 to 5
   timestamp: string;
+  age?: string | null;
   relativeTime: string;
   isPinned?: boolean;
   isNewArrival?: boolean;
   structureNotes?: string;
-  orderBookImbalance?: {
-    bidDepthPct: number;
-    askDepthPct: number;
-  };
   multiTimeframeStatus?: Partial<Record<Timeframe, 'Bullish' | 'Bearish' | 'Ranging' | 'Breakout'>>;
   recentPrices?: number[];
 }
@@ -111,7 +105,6 @@ export const PRESET_THRESHOLD_VALUES: Record<string, number> = {
 // PRD Section 22.3 Controls
 export type MarketTab = 'ALL' | 'Forex' | 'Crypto';
 export type EventTypeButton = 'ALL' | 'High' | 'Low';
-export type DataQualityState = 'FRESH' | 'STALE' | 'RECOVERING' | 'DISCONNECTED' | 'INVALID';
 
 export interface ScannerFilterState {
   timeframe: Timeframe | 'ALL';
@@ -119,11 +112,6 @@ export interface ScannerFilterState {
   eventType: EventTypeButton;
   searchQuery: string;
   // More Filters client-side configuration
-  liquidityEnabled: boolean;
-  liquidityThreshold: number; // 0 represents an empty UI field; server stores NULL
-  liquidityPreset: TurnoverPreset;
-  liquidityCustom: number;
-
   turnoverEnabled: boolean;
   turnoverThreshold: number;
   turnoverPreset: TurnoverPreset;
@@ -133,8 +121,6 @@ export interface ScannerFilterState {
   oiThreshold: number;
   oiPreset: OiPreset;
   oiCustom: number;
-
-  dataQuality: DataQualityState; // default 'FRESH'
 
   // Preserved for watchlist pinning
   showPinnedOnly?: boolean;
@@ -153,8 +139,6 @@ export type SortColumn =
   | 'event'
   | 'timeframe'
   | 'price'
-  | 'distance'
-  | 'liquidity'
   | 'oi'
   | 'turnover'
   | 'age'

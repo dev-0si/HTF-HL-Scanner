@@ -32,20 +32,11 @@ export default function App() {
     pageDescription = 'Tool #3 — Multi-Stochastic Alignment';
   }
 
-  // Connection status reflects data quality when on scanner pages (PRD 21.3 & 28)
-  const connectionStatus =
-    filters.dataQuality === 'DISCONNECTED'
-      ? 'OFFLINE'
-      : filters.dataQuality === 'RECOVERING'
-      ? 'RECONNECTING'
-      : 'LIVE';
-
   return (
     <AppShell
       activeTab={activeTab}
       onTabChange={(tab) => setActiveTab(tab)}
       onOpenSettings={() => setIsSettingsOpen(true)}
-      connectionStatus={connectionStatus}
       pageTitle={pageTitle}
       pageDescription={pageDescription}
     >

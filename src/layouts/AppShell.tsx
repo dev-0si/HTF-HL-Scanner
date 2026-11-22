@@ -18,7 +18,6 @@ export interface AppShellProps {
   activeTab?: string;
   onTabChange?: (tab: string) => void;
   onOpenSettings?: () => void;
-  connectionStatus?: 'LIVE' | 'RECONNECTING' | 'OFFLINE';
   pageTitle?: string;
   pageDescription?: string;
 }
@@ -34,7 +33,6 @@ export const AppShell: React.FC<AppShellProps> = ({
   activeTab = 'htf-scanner',
   onTabChange,
   onOpenSettings,
-  connectionStatus = 'LIVE',
   pageTitle = 'HTF High/Low Scanner',
   pageDescription = 'Forex + Crypto Perpetuals',
 }) => {
@@ -170,42 +168,8 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
         </div>
 
-        {/* Right Zone: Connection Status (scanner pages only) + Single UTC Clock + Settings Gear */}
+        {/* Right Zone: Single UTC Clock + Settings Gear */}
         <div className="flex items-center gap-2 sm:gap-3.5">
-          {/* Realtime Connection Status: Shown ONLY on scanner pages per PRD Section 21.3 */}
-          {isScannerPage && (
-            <div
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#0F284B] border border-[#1E3A63] text-xs"
-              title={`Scanner Connection: ${connectionStatus}`}
-            >
-              <span className="relative flex h-2 w-2">
-                {connectionStatus === 'LIVE' && (
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#10B981] opacity-75" />
-                )}
-                <span
-                  className={`relative inline-flex rounded-full h-2 w-2 ${
-                    connectionStatus === 'LIVE'
-                      ? 'bg-[#10B981]'
-                      : connectionStatus === 'RECONNECTING'
-                      ? 'bg-[#F59E0B] animate-pulse'
-                      : 'bg-[#EF4444]'
-                  }`}
-                />
-              </span>
-              <span
-                className={`font-semibold tracking-wider text-[11px] font-mono-nums ${
-                  connectionStatus === 'LIVE'
-                    ? 'text-[#34D399]'
-                    : connectionStatus === 'RECONNECTING'
-                    ? 'text-[#fbbf24]'
-                    : 'text-[#F87171]'
-                }`}
-              >
-                {connectionStatus}
-              </span>
-            </div>
-          )}
-
           {/* Single Live UTC Clock — Always visible near far-right per PRD Section 21.2 */}
           <div className="flex items-center gap-1.5 text-xs font-mono-nums text-[#d4e4fa] bg-[#0F284B] px-2.5 py-1.5 rounded border border-[#1E3A63]">
             <Clock className="w-3.5 h-3.5 text-[#38BDF8]" />
