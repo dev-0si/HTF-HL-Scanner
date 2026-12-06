@@ -137,8 +137,6 @@ export const ScannerDashboard: React.FC = () => {
       <MainControlFilter
         filters={filters}
         onChangeFilter={updateFilter}
-        onRefresh={handleRefresh}
-        isRefreshing={isRefreshing}
       />
 
       {/* 4. Results Table with Event Detail Drawer */}
@@ -151,6 +149,8 @@ export const ScannerDashboard: React.FC = () => {
             onSelectEvent={(evt) => selectEvent(evt)}
             onTogglePin={togglePin}
             onResetFilters={resetFilters}
+            onRefresh={handleRefresh}
+            isRefreshing={isRefreshing}
           />
         </div>
 

@@ -39,6 +39,7 @@ export interface HTFEvent {
   timeframe: Timeframe;
   eventType?: EventType;
   lifecycleState?: string | null;
+  candleConfirmationPending?: boolean;
   latestEventOutcome?: EventType;
   latestEventResolvedAt?: string;
   status: EventStatus;
@@ -65,6 +66,7 @@ export interface HTFEvent {
   relativeTime: string;
   isPinned?: boolean;
   isNewArrival?: boolean;
+  newUntil?: number;
   structureNotes?: string;
   multiTimeframeStatus?: Partial<Record<Timeframe, 'Bullish' | 'Bearish' | 'Ranging' | 'Breakout'>>;
   recentPrices?: number[];

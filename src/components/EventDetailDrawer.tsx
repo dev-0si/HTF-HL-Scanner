@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { EventChart } from './EventChart';
 import { eventDisplayLabel } from '../events/eventLogic';
-import { formatEventAge } from '../events/ageFormat.ts';
+import { formatEventAge, formatScannerEventAge } from '../events/ageFormat.ts';
 
 interface EventDetailDrawerProps {
   event: HTFEvent | null;
@@ -82,17 +82,18 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
   if (!event) return null;
 
   const formatPrice = (price: number): string => {
+    const trimTrailingZeros = (value: string) => value.replace(/0+$/, '').replace(/\.$/, '');
     if (price >= 1000) {
       return price.toLocaleString('en-US', {
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
       });
     } else if (price >= 1) {
-      return price.toFixed(2);
+      return trimTrailingZeros(price.toFixed(4));
     } else if (price >= 0.001) {
-      return price.toFixed(4);
+      return trimTrailingZeros(price.toFixed(6));
     } else {
-      return price.toFixed(8);
+      return trimTrailingZeros(price.toFixed(8));
     }
   };
 
@@ -333,7 +334,7 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
                 <div className="py-1.5 flex items-center justify-between">
                   <span className="text-[#8d90a0]">Age</span>
                   <span className="font-mono-nums text-white">
-                    {formatEventAge(event.age)}
+                    {formatScannerEventAge(event.timeframe, event.age)}
                   </span>
                 </div>
 

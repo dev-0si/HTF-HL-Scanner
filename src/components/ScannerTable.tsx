@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { CANONICAL_TIMEFRAMES, HTFEvent, SortColumn } from '../types/scanner';
 import { useScannerStore } from '../store/useScannerStore';
 import { eventDisplayLabel } from '../events/eventLogic';
-import { formatEventAge } from '../events/ageFormat.ts';
+import { formatScannerEventAge, getScannerAgeAnchorMs } from '../events/ageFormat.ts';
 import {
   ChevronRight,
   ChevronDown,
@@ -10,6 +10,8 @@ import {
   Layers,
   ArrowUp,
   ArrowDown,
+  ChevronLeft,
+  RefreshCw,
 } from 'lucide-react';
 
 interface ScannerTableProps {
@@ -19,7 +21,21 @@ interface ScannerTableProps {
   onSelectEvent: (event: HTFEvent) => void;
   onTogglePin?: (eventId: string, e: React.MouseEvent) => void;
   onResetFilters: () => void;
+  onRefresh: () => void;
+  isRefreshing: boolean;
 }
+
+type TableColumnKey = 'symbol' | 'event' | 'timeframe' | 'price' | 'oi' | 'turnover' | 'age' | 'status';
+const TABLE_COLUMNS: { key: TableColumnKey; label: string }[] = [
+  { key: 'symbol', label: 'Symbol' },
+  { key: 'event', label: 'Event' },
+  { key: 'timeframe', label: 'TF' },
+  { key: 'price', label: 'Price / Level' },
+  { key: 'oi', label: 'OI' },
+  { key: 'turnover', label: 'Turnover' },
+  { key: 'age', label: 'Age' },
+  { key: 'status', label: 'Status' },
+];
 
 // Timeframe format: e.g. "D", "W", "M", "4H", "3M", "6M", "1Y"
 const TIMEFRAME_DISPLAY_MAP: Record<string, string> = {
@@ -32,12 +48,57 @@ const TIMEFRAME_DISPLAY_MAP: Record<string, string> = {
   '4H': '4H',
 };
 
+const fiatCodes = new Set(['USD', 'EUR', 'GBP', 'JPY', 'CNY', 'RUB']);
+
+const SymbolLogo: React.FC<{ symbol?: string; market: HTFEvent['market'] }> = ({ symbol, market }) => {
+  const normalizedSymbol = (symbol ?? '').toUpperCase().replace(/[_-]/g, '');
+  const fiatPair = normalizedSymbol.match(/^(USD|EUR|GBP|JPY|CNY|RUB)(USD|EUR|GBP|JPY|CNY|RUB)$/);
+  const assetCode = market === 'Forex'
+    ? (fiatPair && fiatCodes.has(fiatPair[1]) ? fiatPair[1] : null)
+    : market === 'Crypto Perps'
+      ? normalizedSymbol.replace(/(USDT|USDC|BUSD|FDUSD|USD)$/, '')
+      : null;
+  const [imageFailed, setImageFailed] = useState(false);
+  const monogram = normalizedSymbol.replace(/(USDT|USDC|BUSD|FDUSD|USD)$/, '').slice(0, 2) || normalizedSymbol.slice(0, 2) || '?';
+  const symbolHash = Array.from(normalizedSymbol).reduce((hash, character) => hash * 31 + character.charCodeAt(0), 0);
+  const avatarHue = Math.abs(symbolHash) % 360;
+  const imageUrl = `https://cdn.jsdelivr.net/npm/cryptocurrency-icons@0.18.1/128/color/${assetCode?.toLowerCase()}.png`;
+
+  useEffect(() => {
+    setImageFailed(false);
+  }, [symbol, market]);
+
+  return (
+    <span
+      role="img"
+      aria-label={`${symbol ?? 'Unknown symbol'} logo`}
+      className="inline-flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full border border-[#1E3A63]"
+      style={{ backgroundColor: `hsl(${avatarHue} 58% 34%)` }}
+    >
+      {assetCode && !imageFailed ? (
+        <img
+          src={imageUrl}
+          alt=""
+          className="h-full w-full object-cover"
+          onError={() => setImageFailed(true)}
+        />
+      ) : (
+        <span aria-hidden="true" className="text-[9px] font-bold tracking-tight text-white">
+          {monogram}
+        </span>
+      )}
+    </span>
+  );
+};
+
 export const ScannerTable: React.FC<ScannerTableProps> = ({
   events,
   isLoading,
   selectedEventId,
   onSelectEvent,
   onResetFilters,
+  onRefresh,
+  isRefreshing,
 }) => {
   // Sorting state from Zustand store: Ascending -> Descending -> Scanner relevance per PRD 24.1
   const sortColumn = useScannerStore((s) => s.sortColumn);
@@ -61,7 +122,21 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
 
   // Expandable clusters state: set of cluster names currently expanded
   const [expandedClusters, setExpandedClusters] = useState<Record<string, boolean>>({});
+  const [visibleColumns, setVisibleColumns] = useState<Set<TableColumnKey>>(() => new Set(TABLE_COLUMNS.map((column) => column.key)));
+  const [columnsMenuOpen, setColumnsMenuOpen] = useState(false);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(100);
   const currentPriceChanges = useRef(new Map<string, { price: number; direction: 'up' | 'down' | null }>());
+  const visibleColumnCount = TABLE_COLUMNS.filter((column) => visibleColumns.has(column.key)).length;
+
+  const toggleColumn = (key: TableColumnKey) => {
+    setVisibleColumns((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
 
   useEffect(() => {
     for (const event of events) {
@@ -84,14 +159,15 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
 
   // Helper: Format price with intelligent precision
   const formatPrice = (price: number): string => {
+    const trimTrailingZeros = (value: string) => value.replace(/0+$/, '').replace(/\.$/, '');
     if (price >= 1000) {
       return price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     } else if (price >= 1) {
-      return price.toFixed(2);
+      return trimTrailingZeros(price.toFixed(4));
     } else if (price >= 0.001) {
-      return price.toFixed(4);
+      return trimTrailingZeros(price.toFixed(6));
     } else {
-      return price.toFixed(8);
+      return trimTrailingZeros(price.toFixed(8));
     }
   };
 
@@ -139,15 +215,13 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
           return compareOptionalNumber(turnA, turnB);
         }
         case 'age': {
-          // Age ordering is equivalent to detected-time ordering; live ticks do not reorder rows.
-          const inverseAgeTimestamp = (age?: string | null) => {
-            if (!age) return null;
-            const ageTimestamp = new Date(age).getTime();
-            return Number.isFinite(ageTimestamp) ? -ageTimestamp : null;
+          const inverseAgeTimestamp = (event: HTFEvent) => {
+            const ageTimestamp = getScannerAgeAnchorMs(event.timeframe, event.age, nowTimestamp);
+            return ageTimestamp === null ? null : -ageTimestamp;
           };
           return compareOptionalNumber(
-            inverseAgeTimestamp(a.age),
-            inverseAgeTimestamp(b.age),
+            inverseAgeTimestamp(a),
+            inverseAgeTimestamp(b),
           );
         }
         case 'status':
@@ -156,47 +230,65 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
           return 0;
       }
     }).map((event) => event.id);
-  }, [visibleEventIdsKey, eventOrderVersion, sortColumn, sortDirection]);
+  }, [visibleEventIdsKey, eventOrderVersion, sortColumn, sortDirection, nowTimestamp]);
   const sortedEvents = useMemo(
     () => sortedEventIds.map((id) => liveEventsById.get(id) ?? tableEventsById.get(id)).filter((event): event is HTFEvent => Boolean(event)),
     [sortedEventIds, liveEventsById, tableEventsById],
   );
+  const tableItems = useMemo(() => {
+    const bySymbol = new Map<string, HTFEvent[]>();
+    for (const event of sortedEvents) {
+      const key = event.symbol?.trim().toUpperCase() || event.id;
+      const members = bySymbol.get(key) ?? [];
+      members.push(event);
+      bySymbol.set(key, members);
+    }
 
-  // Group events into Clusters for Expandable Cluster Rows
-  // Replaces inline pill tags with expandable rows that group member events
+    const items: { key: string; symbol: string; members: HTFEvent[]; grouped: boolean }[] = [];
+    for (const [key, members] of bySymbol) {
+      const distinctTimeframes = new Set(members.map((event) => event.timeframe));
+      if (distinctTimeframes.size >= 2) {
+        items.push({ key: `symbol:${key}`, symbol: members[0].symbol ?? key, members, grouped: true });
+      } else {
+        members.forEach((event) => items.push({ key: event.id, symbol: event.symbol ?? key, members: [event], grouped: false }));
+      }
+    }
+    return items;
+  }, [sortedEvents]);
+  const pageCount = Math.max(1, Math.ceil(tableItems.length / pageSize));
+  const pageItems = tableItems.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [visibleEventIdsKey]);
+
+  useEffect(() => {
+    if (currentPage > pageCount) setCurrentPage(pageCount);
+  }, [currentPage, pageCount]);
+
+  // Keep each qualifying symbol and its timeframe rows together on one page.
   const clusterGroups = useMemo(() => {
-    const clusterMap: Record<string, HTFEvent[]> = {};
-    sortedEvents.forEach((evt) => {
-      if (evt.clusterConfluence && evt.clusterConfluence.length > 0) {
-        const primaryCluster = evt.clusterConfluence[0];
-        if (!clusterMap[primaryCluster]) {
-          clusterMap[primaryCluster] = [];
-        }
-        clusterMap[primaryCluster].push(evt);
-      }
-    });
-
-    // Only clusters with 2 or more member events form expandable cluster groups
-    const multiClusters: { clusterName: string; members: HTFEvent[] }[] = [];
-    const groupedEventIds = new Set<string>();
-
-    Object.entries(clusterMap).forEach(([name, members]) => {
-      if (members.length >= 2) {
-        multiClusters.push({ clusterName: name, members });
-        members.forEach((m) => groupedEventIds.add(m.id));
-      }
-    });
-
-    // Events not in multi-event cluster groups remain standalone
-    const standaloneEvents = sortedEvents.filter((e) => !groupedEventIds.has(e.id));
-
-    return { multiClusters, standaloneEvents };
-  }, [sortedEventIds, eventOrderVersion]);
+    return {
+      multiClusters: pageItems.filter((item) => item.grouped),
+      standaloneEvents: pageItems.filter((item) => !item.grouped).flatMap((item) => item.members),
+    };
+  }, [pageItems]);
 
   const toggleCluster = (clusterName: string) => {
     setExpandedClusters((prev) => ({
       ...prev,
-      [clusterName]: !prev[clusterName],
+      [clusterName]: !(prev[clusterName] ?? true),
+    }));
+  };
+
+  const areAllClustersExpanded = clusterGroups.multiClusters.every(
+    ({ key }) => expandedClusters[key] ?? true
+  );
+  const setAllClustersExpanded = () => {
+    const nextExpanded = !areAllClustersExpanded;
+    setExpandedClusters((prev) => ({
+      ...prev,
+      ...Object.fromEntries(clusterGroups.multiClusters.map(({ key }) => [key, nextExpanded])),
     }));
   };
 
@@ -205,17 +297,43 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
     const isCrossed = evt.lifecycleState === 'LIVE_AWAITING_CLOSE';
     const outcome = evt.latestEventOutcome ?? evt.eventType;
     const display = eventDisplayLabel(evt.referenceType, evt.lifecycleState, outcome);
-    const colorClasses = isCrossed
-      ? 'bg-[#38BDF8]/15 text-[#38BDF8] border-[#38BDF8]/30'
+    const displayText = evt.candleConfirmationPending ? `${display} · Pending close` : display;
+    const isHighEvent = display.startsWith('High');
+    const isLowEvent = display.startsWith('Low');
+    const colorClasses = evt.candleConfirmationPending
+      ? 'bg-[#78350F]/50 text-[#FCD34D] border-[#D97706]/60'
+      : isHighEvent
+      ? 'bg-[#064E3B]/70 text-[#6EE7B7] border-[#059669]/60'
+      : isLowEvent
+      ? 'bg-[#7F1D1D]/70 text-[#FCA5A5] border-[#EF4444]/60'
       : !outcome
       ? 'bg-[#8d90a0]/10 text-[#c3c6d7] border-[#8d90a0]/20'
-      : outcome.startsWith('HIGH')
-      ? 'bg-[#34D399]/15 text-[#34D399] border-[#34D399]/30'
-      : 'bg-[#F87171]/15 text-[#F87171] border-[#F87171]/30';
+      : 'bg-[#8d90a0]/10 text-[#c3c6d7] border-[#8d90a0]/20';
     return (
-      <span className={`inline-flex items-center px-2 py-1 rounded-md text-xs font-semibold whitespace-nowrap border ${colorClasses}`}>
-        {display}
+      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+        {isHighEvent && <ArrowUp className="w-4 h-4 shrink-0 text-[#34D399]" strokeWidth={3.5} aria-hidden="true" />}
+        {isLowEvent && <ArrowDown className="w-4 h-4 shrink-0 text-[#F87171]" strokeWidth={3.5} aria-hidden="true" />}
+        <span
+          title={evt.candleConfirmationPending ? 'Waiting for verified exchange candle data before resolving this event.' : undefined}
+          className={`inline-flex items-center px-2 py-1 rounded-md text-xs font-semibold border ${colorClasses}`}
+        >
+          {displayText}
+        </span>
       </span>
+    );
+  };
+
+  const renderPriceLevel = (evt: HTFEvent, priceColor = 'text-white') => {
+    const referenceSide = evt.referenceType || (evt.eventType?.startsWith('HIGH') ? 'HIGH' : 'LOW');
+    const sideColor = referenceSide === 'HIGH' ? 'text-[#34D399]' : 'text-[#F87171]';
+    return (
+      <div className="flex flex-col">
+        <span className={`font-mono-nums font-semibold ${priceColor}`}>${formatPrice(evt.currentPrice)}</span>
+        <span className="text-[10px] text-[#8d90a0] font-mono-nums">
+          lvl ${formatPrice(evt.referenceLevel)}{' '}
+          <span className={`font-semibold ${sideColor}`}>({referenceSide})</span>
+        </span>
+      </div>
     );
   };
 
@@ -232,6 +350,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
   // Render a single event row
   const renderRow = (rowEvent: HTFEvent, rowNumber: number, isIndented = false) => {
     const evt = liveEventsById.get(rowEvent.id) ?? rowEvent;
+    const showNewBadge = typeof evt.newUntil === 'number' && nowTimestamp < evt.newUntil;
     const isSelected = selectedEventId === evt.id;
     const previousPriceState = currentPriceChanges.current.get(evt.id);
     const priceDirection = previousPriceState
@@ -254,22 +373,23 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
             : isIndented
             ? 'bg-[#091A33] hover:bg-[#0F284B]'
             : 'bg-[#0B1F3A] hover:bg-[#0F284B]'
-        } ${evt.isNewArrival ? 'border-l-2 border-l-[#38BDF8]' : ''}`}
+        } ${showNewBadge ? 'border-l-2 border-l-[#38BDF8]' : ''}`}
       >
         {/* 1. Row number */}
         <td className="w-10 py-2 px-2 text-right font-mono-nums text-xs text-[#8d90a0] tabular-nums">
           {rowNumber}
         </td>
         {/* 2. Symbol + Market badge + NEW indicator */}
-        <td className={`py-2 px-3 ${isIndented ? 'pl-8' : ''}`}>
+        <td hidden={!visibleColumns.has('symbol')} className={`py-2 px-3 ${isIndented ? 'pl-8' : ''}`}>
           <div className="flex items-center gap-2">
+            <SymbolLogo key={`${evt.market}:${evt.symbol}`} symbol={evt.symbol} market={evt.market} />
             <div className="flex flex-col">
               <div className="flex items-center gap-1.5">
                 <span className="font-semibold text-white tracking-tight">
                   {evt.symbol ?? 'UNVERIFIED'}
                 </span>
                 {/* Temporary subtle NEW badge without jumping rows per PRD 25.1 */}
-                {evt.isNewArrival && (
+                {showNewBadge && (
                   <span className="px-1 py-0.5 rounded text-[9px] font-bold tracking-wider bg-[#38BDF8]/20 text-[#38BDF8] border border-[#38BDF8]/40 animate-pulse">
                     NEW
                   </span>
@@ -283,49 +403,35 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
         </td>
 
         {/* 3. Event */}
-        <td className="py-2 px-3">{renderEventCell(evt)}</td>
+        <td hidden={!visibleColumns.has('event')} className="py-2 px-3">{renderEventCell(evt)}</td>
 
         {/* 4. Timeframe: e.g. "D", "W", "M", etc. */}
-        <td className="py-2 px-3">
+        <td hidden={!visibleColumns.has('timeframe')} className="py-2 px-3">
           <span className="font-mono-nums text-xs text-[#d4e4fa] font-medium">
             {TIMEFRAME_DISPLAY_MAP[evt.timeframe] || evt.timeframe}
           </span>
         </td>
 
         {/* 5. Price / Level: current price, HTF level and HIGH or LOW */}
-        <td className="py-2 px-3">
-          <div className="flex flex-col">
-            <span className={`font-mono-nums font-semibold ${
-              priceDirection === 'up' ? 'text-[#34D399]' : priceDirection === 'down' ? 'text-[#F87171]' : 'text-white'
-            }`}>
-              ${formatPrice(evt.currentPrice)}
-            </span>
-            <span className="text-[10px] text-[#8d90a0] font-mono-nums">
-              lvl ${formatPrice(evt.referenceLevel)}{' '}
-              <span className="font-semibold text-[#c3c6d7]">
-                ({evt.referenceType || (evt.eventType?.startsWith('HIGH') ? 'HIGH' : 'LOW')})
-              </span>
-            </span>
-          </div>
-        </td>
+        <td hidden={!visibleColumns.has('price')} className="py-2 px-3">{renderPriceLevel(evt, priceDirection === 'up' ? 'text-[#34D399]' : priceDirection === 'down' ? 'text-[#F87171]' : 'text-white')}</td>
 
         {/* 6. OI: monetary Open Interest formatted with K/M/B */}
-        <td className="py-2 px-3 font-mono-nums tabular-nums text-white">
+        <td hidden={!visibleColumns.has('oi')} className="py-2 px-3 font-mono-nums tabular-nums text-white">
           {oiVal === undefined ? 'UNVERIFIED' : `$${formatCompact(oiVal)}`}
         </td>
 
         {/* 7. Turnover: monetary trading volume formatted with K/M/B */}
-        <td className="py-2 px-3 font-mono-nums tabular-nums font-medium text-white">
+        <td hidden={!visibleColumns.has('turnover')} className="py-2 px-3 font-mono-nums tabular-nums font-medium text-white">
           {turnoverVal === undefined ? 'UNVERIFIED' : `$${formatCompact(turnoverVal)}`}
         </td>
 
         {/* 8. Age: relative time (12s, 4m) updating every 10 to 30s */}
-        <td className="py-2 px-3 font-mono-nums text-xs text-[#8d90a0]">
-          {formatEventAge(evt.age, nowTimestamp)}
+        <td hidden={!visibleColumns.has('age')} className="py-2 px-3 font-mono-nums text-xs text-[#8d90a0]">
+          {formatScannerEventAge(evt.timeframe, evt.age, nowTimestamp)}
         </td>
 
         {/* 9. Status: a dot plus text */}
-        <td className="py-2 px-3">
+        <td hidden={!visibleColumns.has('status')} className="py-2 px-3">
           <div className="flex items-center gap-1.5">
             <span
               className={`w-2 h-2 rounded-full shrink-0 ${
@@ -384,6 +490,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
           </div>
         ) : (
           sortedEvents.map((evt, index) => {
+            const showNewBadge = typeof evt.newUntil === 'number' && nowTimestamp < evt.newUntil;
             const isSelected = selectedEventId === evt.id;
             const turnoverVal = evt.turnover24hUsd ?? evt.volume24hUsd;
             const oiVal = evt.openInterestUsd;
@@ -396,17 +503,18 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                   isSelected
                     ? 'bg-[#183D6F] border-[#38BDF8] shadow-md ring-1 ring-[#38BDF8]/40'
                     : 'bg-[#0F284B] border-[#1E3A63] hover:border-[#2A4B7C]'
-                  } ${evt.isNewArrival ? 'border-l-2 border-l-[#38BDF8]' : ''}`}
+                  } ${showNewBadge ? 'border-l-2 border-l-[#38BDF8]' : ''}`}
               >
                 {/* Header: Symbol + Event + Timeframe */}
                 <div className="flex items-center justify-between pb-2 border-b border-[#1E3A63]/60">
                   <div className="flex items-center gap-2">
                     <span className="w-6 text-right font-mono-nums text-[10px] text-[#8d90a0] tabular-nums">{index + 1}</span>
+                    <SymbolLogo key={`${evt.market}:${evt.symbol}`} symbol={evt.symbol} market={evt.market} />
                     <span className="font-bold text-white text-sm">{evt.symbol}</span>
                     <span className="text-[10px] text-[#8d90a0]">
                       [{evt.market === 'Crypto Perps' ? 'Crypto' : evt.market}]
                     </span>
-                    {evt.isNewArrival && (
+                    {showNewBadge && (
                       <span className="px-1 py-0.5 rounded text-[9px] font-bold bg-[#38BDF8]/20 text-[#38BDF8] border border-[#38BDF8]/40">
                         NEW
                       </span>
@@ -452,13 +560,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                 <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#1E3A63]/60 text-xs">
                   <div>
                     <span className="text-[#8d90a0] block text-[10px]">Price / Level</span>
-                    <span className="font-mono-nums font-semibold text-white">
-                      ${formatPrice(evt.currentPrice)}
-                    </span>
-                    <span className="text-[10px] text-[#8d90a0] block font-mono-nums">
-                      lvl ${formatPrice(evt.referenceLevel)} (
-                      {evt.referenceType || (evt.eventType?.startsWith('HIGH') ? 'HIGH' : 'LOW')})
-                    </span>
+                    {renderPriceLevel(evt)}
                   </div>
 
                   <div>
@@ -471,7 +573,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                   <div className="text-right">
                     <span className="text-[#8d90a0] block text-[10px]">Age</span>
                     <span className="font-mono-nums text-[#8d90a0]">
-                      {formatEventAge(evt.age, nowTimestamp)}
+                      {formatScannerEventAge(evt.timeframe, evt.age, nowTimestamp)}
                     </span>
                   </div>
                 </div>
@@ -503,7 +605,61 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
       {/* ============================================================== */}
       {/* DESKTOP & TABLET TABLE VIEW (>= md)                            */}
       {/* ============================================================== */}
-      <div className="hidden md:block flex-1 overflow-auto relative">
+      <div className="hidden md:flex md:flex-col flex-1 min-h-0">
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-[#08162B] border-b border-[#1E3A63]">
+          <div className="flex items-center gap-3">
+            <span className="text-xs font-semibold text-[#d4e4fa]">{events.length} events</span>
+            {clusterGroups.multiClusters.length > 0 && (
+              <button
+                type="button"
+                onClick={setAllClustersExpanded}
+                className="text-xs font-medium text-[#38BDF8] hover:text-white transition-colors"
+                aria-label={areAllClustersExpanded ? 'Collapse all symbol groups' : 'Expand all symbol groups'}
+              >
+                {areAllClustersExpanded ? 'Collapse all' : 'Expand all'}
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="relative">
+              <button
+                type="button"
+                aria-haspopup="true"
+                aria-expanded={columnsMenuOpen}
+                onClick={() => setColumnsMenuOpen((open) => !open)}
+                className="inline-flex items-center gap-1.5 px-2 py-1 rounded text-xs text-[#c3c6d7] bg-[#0F284B] border border-[#1E3A63] hover:border-[#2A4B7C]"
+              >
+                Columns <ChevronDown className="w-3.5 h-3.5" />
+              </button>
+              {columnsMenuOpen && (
+                <div className="absolute right-0 top-full mt-1 z-40 min-w-40 rounded border border-[#1E3A63] bg-[#08162B] p-2 shadow-xl">
+                  {TABLE_COLUMNS.map((column) => (
+                    <label key={column.key} className="flex items-center gap-2 px-1.5 py-1 text-xs text-[#d4e4fa] cursor-pointer hover:bg-[#0F284B] rounded">
+                      <input
+                        type="checkbox"
+                        checked={visibleColumns.has(column.key)}
+                        onChange={() => toggleColumn(column.key)}
+                        className="accent-[#2563eb]"
+                      />
+                      {column.label}
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={isRefreshing}
+              aria-label="Refresh table and Status"
+              title="Refresh table and Status"
+              className="inline-flex items-center justify-center p-1.5 rounded bg-[#0F284B] border border-[#1E3A63] hover:border-[#2A4B7C] text-[#c3c6d7] hover:text-white disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-[#38BDF8] ${isRefreshing ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+        </div>
+        <div className="flex-1 overflow-auto relative">
         <table className="w-full border-collapse text-left text-xs whitespace-nowrap">
           {/* Frozen Sticky Header per PRD & User Requirement */}
           <thead className="sticky top-0 z-20 bg-[#08162B] border-b border-[#1E3A63] shadow-xs">
@@ -513,6 +669,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
 
               {/* Column 2: Symbol */}
               <th
+                hidden={!visibleColumns.has('symbol')}
                 onClick={() => handleSortClick('symbol')}
                 className="py-2.5 px-3 cursor-pointer hover:text-white transition-colors sticky top-0 bg-[#08162B]"
               >
@@ -522,6 +679,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
 
               {/* Column 3: Event */}
               <th
+                hidden={!visibleColumns.has('event')}
                 onClick={() => handleSortClick('event')}
                 className="py-2.5 px-3 cursor-pointer hover:text-white transition-colors sticky top-0 bg-[#08162B]"
                 title="Price vs previous completed candle High/Low"
@@ -532,6 +690,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
 
               {/* Column 4: Timeframe */}
               <th
+                hidden={!visibleColumns.has('timeframe')}
                 onClick={() => handleSortClick('timeframe')}
                 className="py-2.5 px-3 cursor-pointer hover:text-white transition-colors sticky top-0 bg-[#08162B]"
               >
@@ -541,6 +700,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
 
               {/* Column 5: Price / Level */}
               <th
+                hidden={!visibleColumns.has('price')}
                 onClick={() => handleSortClick('price')}
                 className="py-2.5 px-3 cursor-pointer hover:text-white transition-colors sticky top-0 bg-[#08162B]"
               >
@@ -550,6 +710,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
 
               {/* Column 6: OI */}
               <th
+                hidden={!visibleColumns.has('oi')}
                 onClick={() => handleSortClick('oi')}
                 className="py-2.5 px-3 cursor-pointer hover:text-white transition-colors sticky top-0 bg-[#08162B]"
               >
@@ -557,8 +718,9 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                 {renderSortIndicator('oi')}
               </th>
 
-              {/* Column 7: Turnover */}
+              {/* Column 8: Turnover */}
               <th
+                hidden={!visibleColumns.has('turnover')}
                 onClick={() => handleSortClick('turnover')}
                 className="py-2.5 px-3 cursor-pointer hover:text-white transition-colors sticky top-0 bg-[#08162B]"
               >
@@ -566,8 +728,9 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                 {renderSortIndicator('turnover')}
               </th>
 
-              {/* Column 8: Age */}
+              {/* Column 9: Age */}
               <th
+                hidden={!visibleColumns.has('age')}
                 onClick={() => handleSortClick('age')}
                 className="py-2.5 px-3 cursor-pointer hover:text-white transition-colors sticky top-0 bg-[#08162B]"
               >
@@ -575,8 +738,9 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                 {renderSortIndicator('age')}
               </th>
 
-              {/* Column 9: Status */}
+              {/* Column 10: Status */}
               <th
+                hidden={!visibleColumns.has('status')}
                 onClick={() => handleSortClick('status')}
                 className="py-2.5 px-3 cursor-pointer hover:text-white transition-colors sticky top-0 bg-[#08162B]"
               >
@@ -590,7 +754,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
           <tbody className="divide-y divide-[#1E3A63]/50">
             {events.length === 0 && !isLoading ? (
               <tr>
-                <td colSpan={9} className="py-16 text-center text-[#8d90a0]">
+                <td colSpan={visibleColumnCount + 1} className="py-16 text-center text-[#8d90a0]">
                   <div className="flex flex-col items-center justify-center gap-3">
                     <div className="w-10 h-10 rounded-full bg-[#0F284B] border border-[#1E3A63] flex items-center justify-center text-[#8d90a0]">
                       ✕
@@ -611,10 +775,18 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
             ) : (
               <>
                 {/* Row numbers follow the visible table order, including expanded cluster children. */}
-                {/* 2. Expandable Cluster Rows (PRD Section 6.1 & 15) */}
-                {clusterGroups.multiClusters.map(({ clusterName, members }) => {
-                  const isExpanded = !!expandedClusters[clusterName];
-                  const memberSymbols = Array.from(new Set(members.map((m) => m.symbol))).join(', ');
+                {/* Expandable groups: one symbol with active events on 2+ timeframes. */}
+                {clusterGroups.multiClusters.map(({ key: clusterName, symbol, members }) => {
+                  const isExpanded = expandedClusters[clusterName] ?? true;
+                  const timeframeCount = new Set(members.map((member) => member.timeframe)).size;
+                  const timeframeBadgeTones: Record<number, { backgroundColor: string; color: string; borderColor: string }> = {
+                    2: { backgroundColor: '#9CA3AF', color: '#111827', borderColor: '#D1D5DB' },
+                    3: { backgroundColor: '#858585', color: '#111827', borderColor: '#A3A3A3' },
+                    4: { backgroundColor: '#404040', color: '#FFFFFF', borderColor: '#5A5A5A' },
+                    5: { backgroundColor: '#222222', color: '#FFFFFF', borderColor: '#3A3A3A' },
+                    6: { backgroundColor: '#050505', color: '#FFFFFF', borderColor: '#292929' },
+                  };
+                  const timeframeBadgeTone = timeframeBadgeTones[Math.min(timeframeCount, 6)] ?? timeframeBadgeTones[2];
                   const memberTimeframes = Array.from(
                     new Set(members.map((m) => TIMEFRAME_DISPLAY_MAP[m.timeframe] || m.timeframe))
                   ).join(' · ');
@@ -628,7 +800,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                         className="bg-[#0C2444] hover:bg-[#102F59] transition-colors cursor-pointer border-t-2 border-[#1E3A63] border-b border-[#2A4B7C]/60 select-none"
                       >
                         <td className="w-10 py-2.5 px-2 text-right font-mono-nums text-xs text-[#8d90a0] tabular-nums">{clusterRowNumber}</td>
-                        <td colSpan={8} className="py-2.5 px-3">
+                        <td colSpan={visibleColumnCount} className="py-2.5 px-3">
                           <div className="flex items-center justify-between gap-4">
                             <div className="flex items-center gap-2.5">
                               <button
@@ -649,12 +821,16 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                               </button>
                               <div className="flex items-center gap-1.5">
                                 <Layers className="w-3.5 h-3.5 text-[#b4c5ff]" />
-                                <span className="px-2 py-0.5 rounded text-[11px] font-mono-nums font-semibold bg-[#183D6F] text-[#38BDF8] border border-[#2A4B7C]">
-                                  {members.length} events
+                                <span
+                                  style={timeframeBadgeTone}
+                                  className="px-2 py-0.5 rounded text-[11px] font-mono-nums font-semibold border"
+                                >
+                                  {timeframeCount} timeframes
                                 </span>
                               </div>
+                              <SymbolLogo symbol={symbol} market={members[0].market} />
                               <span className="font-semibold text-white font-mono-nums tracking-tight">
-                                {memberSymbols}
+                                {symbol}
                               </span>
                               <span className="text-[11px] font-mono-nums text-[#c3c6d7] bg-[#08162B] px-2 py-0.5 rounded border border-[#1E3A63]">
                                 {memberTimeframes}
@@ -702,6 +878,41 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
             ))}
           </div>
         )}
+        </div>
+        <div className="flex items-center justify-between gap-3 px-4 py-2 bg-[#08162B] border-t border-[#1E3A63] text-xs">
+          <div className="flex items-center gap-3">
+            <span className="text-[#8d90a0]">
+              Showing {tableItems.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}–{Math.min(currentPage * pageSize, tableItems.length)} of {tableItems.length} rows
+            </span>
+            <label className="flex items-center gap-1.5 text-[#8d90a0]">
+              Rows per page
+              <select
+                value={pageSize}
+                onChange={(event) => {
+                  setPageSize(Number(event.target.value));
+                  setCurrentPage(1);
+                }}
+                aria-label="Rows per page"
+                className="rounded border border-[#1E3A63] bg-[#0F284B] px-1.5 py-1 text-[#d4e4fa]"
+              >
+                {[100, 200, 500].map((size) => <option key={size} value={size}>{size}</option>)}
+              </select>
+            </label>
+          </div>
+          <div className="flex items-center gap-1">
+            <button type="button" aria-label="Previous page" disabled={currentPage === 1} onClick={() => setCurrentPage((page) => Math.max(1, page - 1))} className="p-1 rounded border border-[#1E3A63] text-[#c3c6d7] disabled:opacity-40">
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+            {Array.from({ length: pageCount }, (_, index) => index + 1).map((page) => (
+              <button key={page} type="button" aria-label={`Page ${page}`} aria-current={currentPage === page ? 'page' : undefined} onClick={() => setCurrentPage(page)} className={`min-w-6 px-1.5 py-1 rounded border text-xs ${currentPage === page ? 'bg-[#2563eb] text-white border-[#2563eb]' : 'text-[#c3c6d7] border-[#1E3A63]'}`}>
+                {page}
+              </button>
+            ))}
+            <button type="button" aria-label="Next page" disabled={currentPage === pageCount} onClick={() => setCurrentPage((page) => Math.min(pageCount, page + 1))} className="p-1 rounded border border-[#1E3A63] text-[#c3c6d7] disabled:opacity-40">
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );

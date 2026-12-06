@@ -11,3 +11,22 @@ export function formatEventAge(timestamp?: string | null, nowMs = Date.now()): s
   if (days < 14) return `${days}d ago`;
   return `${Math.floor(days / 7)}wks ago`;
 }
+
+export function getScannerAgeAnchorMs(
+  timeframe: string,
+  detectedAt?: string | null,
+  nowMs = Date.now(),
+): number | null {
+  if (!detectedAt) return null;
+  const timestamp = new Date(detectedAt).getTime();
+  return Number.isFinite(timestamp) ? timestamp : null;
+}
+
+export function formatScannerEventAge(
+  timeframe: string,
+  detectedAt?: string | null,
+  nowMs = Date.now(),
+): string {
+  const anchorMs = getScannerAgeAnchorMs(timeframe, detectedAt, nowMs);
+  return anchorMs === null ? '—' : formatEventAge(new Date(anchorMs).toISOString(), nowMs);
+}

@@ -176,11 +176,16 @@ export function computeSummaryMetrics(events: HTFEvent[]): ScannerSummaryMetrics
     (e) => e.referenceType === 'LOW'
   ).length;
 
-  // Active clusters from confluence nodes
-  const clusterSet = new Set<string>();
-  events.forEach((e) => {
-    e.clusterConfluence?.forEach((c) => clusterSet.add(c));
+  // A cluster is one symbol with active events on at least two timeframes.
+  const timeframesBySymbol = new Map<string, Set<string>>();
+  events.forEach((event) => {
+    const symbol = event.symbol?.trim().toUpperCase();
+    if (!symbol) return;
+    const timeframes = timeframesBySymbol.get(symbol) ?? new Set<string>();
+    timeframes.add(event.timeframe);
+    timeframesBySymbol.set(symbol, timeframes);
   });
+  const activeClustersCount = Array.from(timeframesBySymbol.values()).filter((timeframes) => timeframes.size >= 2).length;
 
   // Distinct markets monitored
   const marketSet = new Set<string>();
@@ -190,7 +195,7 @@ export function computeSummaryMetrics(events: HTFEvent[]): ScannerSummaryMetrics
     activeEventsCount: events.length,
     highBreaksCount: highBreaks,
     lowBreaksCount: lowBreaks,
-    activeClustersCount: clusterSet.size,
+    activeClustersCount,
     marketsMonitoredCount: marketSet.size,
   };
 }

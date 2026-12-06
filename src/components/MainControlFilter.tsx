@@ -14,7 +14,6 @@ import {
   Search,
   ChevronDown,
   ChevronUp,
-  RefreshCw,
   Sliders,
   Database,
   Layers,
@@ -23,15 +22,11 @@ import {
 interface MainControlFilterProps {
   filters: ScannerFilterState;
   onChangeFilter: (updated: Partial<ScannerFilterState>) => void;
-  onRefresh: () => void;
-  isRefreshing?: boolean;
 }
 
 export const MainControlFilter: React.FC<MainControlFilterProps> = ({
   filters,
   onChangeFilter,
-  onRefresh,
-  isRefreshing = false,
 }) => {
   const [isMoreFiltersOpen, setIsMoreFiltersOpen] = useState(false);
   const [filtersLocked, setFiltersLocked] = useState(false);
@@ -188,20 +183,6 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
             ) : (
               <ChevronDown className="w-3.5 h-3.5" />
             )}
-          </button>
-
-          {/* Manual Status Refresh */}
-          <button
-            type="button"
-            onClick={onRefresh}
-            disabled={isRefreshing}
-            className={`flex items-center gap-1 px-2 py-1 rounded bg-[#0F284B] border border-[#1E3A63] hover:border-[#2A4B7C] text-[#c3c6d7] hover:text-white transition-colors cursor-pointer disabled:opacity-50`}
-            title="Refresh table and Status"
-          >
-            <RefreshCw
-              className={`w-3.5 h-3.5 text-[#38BDF8] ${isRefreshing ? 'animate-spin' : ''}`}
-            />
-            <span className="hidden sm:inline text-xs">Refresh</span>
           </button>
 
         </div>

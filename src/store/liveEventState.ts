@@ -58,6 +58,7 @@ export function mapServerEvent(value: unknown): HTFEvent | null {
     timeframe,
     eventType,
     lifecycleState,
+    candleConfirmationPending: row.candle_confirmation_pending === true,
     latestEventOutcome: latestOutcome,
     latestEventResolvedAt: typeof row.latest_event_resolved_at === 'string' ? row.latest_event_resolved_at : undefined,
     status,
@@ -121,6 +122,9 @@ export function reduceLiveEventUpdates(
       ...(recrossCount !== undefined ? { recrossCount } : {}),
       ...(lastUpdatedAt ? { lastUpdatedAt } : {}),
       ...('lifecycle_state' in row ? { lifecycleState } : {}),
+      ...('candle_confirmation_pending' in row
+        ? { candleConfirmationPending: row.candle_confirmation_pending === true }
+        : {}),
     };
   });
 }

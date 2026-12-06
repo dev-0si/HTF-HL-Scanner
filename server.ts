@@ -289,6 +289,7 @@ let collectorLockClient: PoolClient | null = null;
 let collectorLockKeepaliveInterval: NodeJS.Timeout | null = null;
 let collectorActive = false;
 let collectorBootstrapping = false;
+let startupEventReconciliationReady = false;
 let collectorShuttingDown = false;
 let contractDiscoveryInterval: NodeJS.Timeout | null = null;
 let liquiditySnapshotInterval: NodeJS.Timeout | null = null;
@@ -305,6 +306,14 @@ let mexcPriceReconnectAttempts = 0;
 let mexcPriceLastUsableAt: Date | null = null;
 let mexcPriceSessionCounter = 0;
 let mexcPriceCurrentSessionId: string | null = null;
+const subscribedDealSymbols = new Set<string>();
+const recentDealPricesBySymbol = new Map<string, { price: number; receivedAtMs: number }>();
+let lastMexcDealSubscriptionSyncAtMs = 0;
+let mexcDealSubscriptionAckCount = 0;
+let mexcDealSubscriptionErrorCount = 0;
+let mexcDealMessageCount = 0;
+let mexcDealLastMessageAt: string | null = null;
+let mexcDealLastErrorLogAtMs = 0;
 
 let mexcDepthWs: WebSocket | null = null;
 let mexcDepthPingInterval: NodeJS.Timeout | null = null;
@@ -324,6 +333,19 @@ let mexcKlineReconnectAttempts = 0;
 let mexcKlineSessionCounter = 0;
 let mexcKlineCurrentSessionId: string | null = null;
 let simulatedKlineWsDown = false;
+
+function terminateWebSocketQuietly(ws: WebSocket | null): void {
+  if (!ws) return;
+  try {
+    ws.removeAllListeners();
+    // ws.terminate() aborts the handshake when CONNECTING and emits an error
+    // asynchronously. Keep a handler attached after removing runtime listeners.
+    ws.on('error', () => {});
+    ws.terminate();
+  } catch {
+    // Teardown is best-effort; a closing socket must not crash the process.
+  }
+}
 
 const MEXC_CONTRACT_DETAIL_URL = 'https://contract.mexc.com/api/v1/contract/detail';
 const MEXC_CONTRACT_TICKER_URL = 'https://contract.mexc.com/api/v1/contract/ticker';
@@ -351,7 +373,7 @@ const KLINE_NO_HISTORY_RECHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const MEXC_KLINE_MAX_POINTS_PER_REQUEST = 2000;
 const KLINE_BACKFILL_MAX_PAGES_PER_TF = 30;
 const KLINE_BACKFILL_CONCURRENCY = 2;
-const KLINE_BACKFILL_MIN_INTERVAL_MS = 125; // Max 8 req/sec (16 req/2s < MEXC 20 req/2s limit for /api/v1/contract/kline/{symbol})
+const KLINE_BACKFILL_MIN_INTERVAL_MS = 110; // ~9 req/sec (under MEXC's 20 req/2s limit for /api/v1/contract/kline/{symbol})
 
 // Step 5.6 Live K-line WebSocket & Rollup constants (TEST VALUES, configurable, PRD 14.4 style):
 const MEXC_KLINE_INTERVALS = ['Hour4', 'Day1', 'Week1', 'Month1'] as const;
@@ -1147,7 +1169,11 @@ function ingestMexcTickerItem(item: MexcTickerItem, now: Date): boolean {
     return false;
   }
 
-  const lastPrice = Number(item.lastPrice);
+  const tickerLastPrice = Number(item.lastPrice);
+  const recentDeal = recentDealPricesBySymbol.get(mexcSymbol);
+  const lastPrice = recentDeal && now.getTime() - recentDeal.receivedAtMs < 1500
+    ? recentDeal.price
+    : tickerLastPrice;
   const volume24 = Number(item.volume24);
   const amount24 = Number(item.amount24);
 
@@ -1799,12 +1825,7 @@ function connectMexcDepthWs(): void {
 
   clearMexcDepthWsTimers();
   if (mexcDepthWs) {
-    try {
-      mexcDepthWs.removeAllListeners();
-      mexcDepthWs.terminate();
-    } catch {
-      // Ignore cleanup errors
-    }
+    terminateWebSocketQuietly(mexcDepthWs);
     mexcDepthWs = null;
   }
 
@@ -3259,6 +3280,248 @@ async function buildDerivedCalendarCandlesFromM(instrumentId: string): Promise<b
   return rebuiltAnyTimeframe;
 }
 
+async function refreshLatestDerivedReferenceCandlesFromM(
+  instrumentId: string,
+  nowMs = Date.now()
+): Promise<void> {
+  const configs: ReadonlyArray<{ timeframe: DerivedCalendarTimeframe; spanMonths: number }> = [
+    { timeframe: '3M', spanMonths: 3 },
+    { timeframe: '6M', spanMonths: 6 },
+    { timeframe: '1Y', spanMonths: 12 },
+  ];
+  const periods = configs.map((config) => {
+    const closeMs = getExpectedLatestCalendarCandleCloseMs(nowMs, config.timeframe);
+    const closeDate = new Date(closeMs);
+    return {
+      ...config,
+      openMs: Date.UTC(closeDate.getUTCFullYear(), closeDate.getUTCMonth() - config.spanMonths, 1),
+      closeMs,
+    };
+  });
+  const queryStartMs = Math.min(...periods.map((period) => period.openMs));
+  const queryEndMs = Math.max(...periods.map((period) => period.closeMs));
+  const monthRes = await pool.query<{
+    open_ms: string;
+    open_price: string;
+    high_price: string;
+    low_price: string;
+    close_price: string;
+    volume_contracts: string | null;
+    turnover_usd: string | null;
+    source: string;
+    first_open_ms: string | null;
+  }>(
+    `
+      SELECT
+        (EXTRACT(EPOCH FROM c.candle_open_time) * 1000)::bigint::text AS open_ms,
+        c.open_price::text AS open_price,
+        c.high_price::text AS high_price,
+        c.low_price::text AS low_price,
+        c.close_price::text AS close_price,
+        c.volume_contracts::text AS volume_contracts,
+        c.turnover_usd::text AS turnover_usd,
+        c.source,
+        (SELECT (EXTRACT(EPOCH FROM MIN(first_month.candle_open_time)) * 1000)::bigint::text
+          FROM candles first_month
+          WHERE first_month.instrument_id = $1::varchar(64)
+            AND first_month.timeframe = 'M'
+            AND first_month.is_completed = TRUE) AS first_open_ms
+      FROM candles c
+      WHERE c.instrument_id = $1::varchar(64)
+        AND c.timeframe = 'M'
+        AND c.is_completed = TRUE
+        AND c.candle_open_time >= $2::timestamptz
+        AND c.candle_open_time < $3::timestamptz
+      ORDER BY c.candle_open_time ASC
+    `,
+    [instrumentId, new Date(queryStartMs).toISOString(), new Date(queryEndMs).toISOString()]
+  );
+  const monthlyByOpenMs = new Map<number, {
+    openPrice: number;
+    highPrice: number;
+    lowPrice: number;
+    closePrice: number;
+    volumeContracts: number | null;
+    turnoverUsd: number | null;
+    source: string;
+  }>();
+  let firstStoredMonthOpenMs: number | null = null;
+  for (const row of monthRes.rows) {
+    const openMs = Number(row.open_ms);
+    if (firstStoredMonthOpenMs === null && row.first_open_ms !== null) {
+      firstStoredMonthOpenMs = Number(row.first_open_ms);
+    }
+    monthlyByOpenMs.set(openMs, {
+      openPrice: Number(row.open_price),
+      highPrice: Number(row.high_price),
+      lowPrice: Number(row.low_price),
+      closePrice: Number(row.close_price),
+      volumeContracts: row.volume_contracts === null ? null : Number(row.volume_contracts),
+      turnoverUsd: row.turnover_usd === null ? null : Number(row.turnover_usd),
+      source: row.source,
+    });
+  }
+
+  const derivedRows: NormalizedKlineBar[] = [];
+  for (const period of periods) {
+    const periodOpenDate = new Date(period.openMs);
+    const monthOpenTimes = Array.from({ length: period.spanMonths }, (_, offset) =>
+      Date.UTC(periodOpenDate.getUTCFullYear(), periodOpenDate.getUTCMonth() + offset, 1)
+    );
+    const constituents = Array.from({ length: period.spanMonths }, (_, offset) =>
+      monthlyByOpenMs.get(monthOpenTimes[offset])
+    );
+    if (
+      constituents.some((bar) => !bar || bar.source !== 'MEXC') ||
+      (firstStoredMonthOpenMs !== null && monthOpenTimes.includes(firstStoredMonthOpenMs))
+    ) continue;
+
+    const monthlyBars = constituents as Array<NonNullable<(typeof constituents)[number]>>;
+    const volumes = monthlyBars.map((bar) => bar.volumeContracts);
+    const turnovers = monthlyBars.map((bar) => bar.turnoverUsd);
+    derivedRows.push({
+      openTimeMs: period.openMs,
+      closeTimeMs: period.closeMs,
+      openPrice: monthlyBars[0].openPrice,
+      highPrice: Math.max(...monthlyBars.map((bar) => bar.highPrice)),
+      lowPrice: Math.min(...monthlyBars.map((bar) => bar.lowPrice)),
+      closePrice: monthlyBars[monthlyBars.length - 1].closePrice,
+      volumeContracts: volumes.every((value) => value !== null && Number.isFinite(value))
+        ? Number((volumes as number[]).reduce((sum, value) => sum + value, 0).toFixed(8))
+        : null,
+      turnoverUsd: turnovers.every((value) => value !== null && Number.isFinite(value))
+        ? Number((turnovers as number[]).reduce((sum, value) => sum + value, 0).toFixed(4))
+        : null,
+      isCompleted: true,
+      source: 'MEXC',
+    });
+  }
+
+  const client = await connectWithLagDiagnostics();
+  const removeClientErrorListener = attachScannerPgClientError(client);
+  try {
+    await client.query('BEGIN');
+    if (derivedRows.length > 0) {
+      await client.query(
+        `
+          INSERT INTO candles (
+            instrument_id, timeframe, candle_open_time, candle_close_time,
+            open_price, high_price, low_price, close_price,
+            volume_contracts, turnover_usd, is_completed, is_reference_candle,
+            source, is_reconciled_correction, updated_at
+          )
+          SELECT
+            $1::varchar(64), u.timeframe, u.candle_open_time, u.candle_close_time,
+            u.open_price, u.high_price, u.low_price, u.close_price,
+            u.volume_contracts, u.turnover_usd, TRUE, FALSE,
+            'MEXC', FALSE, NOW()
+          FROM UNNEST(
+            $2::varchar(4)[], $3::timestamptz[], $4::timestamptz[],
+            $5::numeric[], $6::numeric[], $7::numeric[], $8::numeric[],
+            $9::numeric[], $10::numeric[]
+          ) AS u(timeframe, candle_open_time, candle_close_time, open_price, high_price,
+                 low_price, close_price, volume_contracts, turnover_usd)
+          ON CONFLICT (instrument_id, timeframe, candle_open_time) DO UPDATE SET
+            candle_close_time = EXCLUDED.candle_close_time,
+            open_price = EXCLUDED.open_price,
+            high_price = EXCLUDED.high_price,
+            low_price = EXCLUDED.low_price,
+            close_price = EXCLUDED.close_price,
+            volume_contracts = EXCLUDED.volume_contracts,
+            turnover_usd = EXCLUDED.turnover_usd,
+            is_completed = TRUE,
+            source = 'MEXC',
+            updated_at = NOW()
+        `,
+        [
+          instrumentId,
+          derivedRows.map((row) => periods.find((period) => period.openMs === row.openTimeMs)?.timeframe ?? '3M'),
+          derivedRows.map((row) => new Date(row.openTimeMs).toISOString()),
+          derivedRows.map((row) => new Date(row.closeTimeMs).toISOString()),
+          derivedRows.map((row) => row.openPrice),
+          derivedRows.map((row) => row.highPrice),
+          derivedRows.map((row) => row.lowPrice),
+          derivedRows.map((row) => row.closePrice),
+          derivedRows.map((row) => row.volumeContracts),
+          derivedRows.map((row) => row.turnoverUsd),
+        ]
+      );
+    }
+    await client.query(
+      `
+        UPDATE candles AS c
+        SET is_reference_candle = COALESCE(
+          c.candle_id = (
+            SELECT newest.candle_id
+            FROM candles newest
+            WHERE newest.instrument_id = c.instrument_id
+              AND newest.timeframe = c.timeframe
+              AND newest.is_completed = TRUE
+            ORDER BY newest.candle_open_time DESC
+            LIMIT 1
+          ), FALSE
+        ), updated_at = NOW()
+        WHERE c.instrument_id = $1::varchar(64)
+          AND c.timeframe = ANY($2::varchar(4)[])
+          AND c.is_reference_candle IS DISTINCT FROM COALESCE(
+            c.candle_id = (
+              SELECT newest.candle_id
+              FROM candles newest
+              WHERE newest.instrument_id = c.instrument_id
+                AND newest.timeframe = c.timeframe
+                AND newest.is_completed = TRUE
+              ORDER BY newest.candle_open_time DESC
+              LIMIT 1
+            ), FALSE
+          )
+      `,
+      [instrumentId, configs.map((config) => config.timeframe)]
+    );
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    removeClientErrorListener();
+    client.release();
+  }
+
+  const refs = await pool.query<{
+    timeframe: DerivedCalendarTimeframe;
+    candle_open_time: Date;
+    candle_close_time: Date;
+    high_price: string;
+    low_price: string;
+  }>(
+    `
+      SELECT timeframe, candle_open_time, candle_close_time,
+        high_price::text AS high_price, low_price::text AS low_price
+      FROM candles
+      WHERE instrument_id = $1::varchar(64)
+        AND timeframe = ANY($2::varchar(4)[])
+        AND is_reference_candle = TRUE
+        AND is_completed = TRUE
+    `,
+    [instrumentId, configs.map((config) => config.timeframe)]
+  );
+  for (const timeframe of configs.map((config) => config.timeframe)) {
+    referenceCandlesCache.delete(`${instrumentId}|${timeframe}`);
+  }
+  for (const row of refs.rows) {
+    const openIso = new Date(row.candle_open_time).toISOString();
+    const closeDate = new Date(row.candle_close_time);
+    referenceCandlesCache.set(`${instrumentId}|${row.timeframe}`, {
+      instrumentId,
+      timeframe: row.timeframe,
+      referenceCandleOpenTimeIso: openIso,
+      referenceCandleCloseTimeIso: closeDate.toISOString(),
+      referenceCandleCloseTimeMs: closeDate.getTime(),
+      referenceHigh: Number(row.high_price),
+      referenceLow: Number(row.low_price),
+    });
+  }
+}
+
 async function buildDerivedCalendarCandlesForAllStoredM(reason: string): Promise<void> {
   if (!collectorActive) return;
   const rebuildStartedAtMs = Date.now();
@@ -4414,7 +4677,7 @@ function startPriceDiagInterval(): void {
     const nowMs = Date.now();
     const driftMs = nowMs - priceDiagNextExpectedTickMs;
     priceDiagNextExpectedTickMs = nowMs + 5000;
-    for (const source of ['MEXC_PRICE_WS', 'MEXC_BULK_REST']) {
+    for (const source of ['MEXC_PRICE_WS', 'MEXC_DEAL_WS', 'MEXC_BULK_REST']) {
       const count = priceDiagSourceCounts.get(source) ?? 0;
       const lastMessageAt = priceDiagSourceLastMessageAt.get(source) ?? 'none';
       console.log(`[PriceDiag] source=${source} count_5s=${count} last_message_at=${lastMessageAt}`);
@@ -4483,6 +4746,41 @@ function scheduleMexcPriceWsReconnect(reason: string): void {
   }, delayMs);
 }
 
+function syncMexcDealSubscriptions(): void {
+  const ws = mexcPriceWs;
+  if (!collectorActive || !ws || ws.readyState !== WebSocket.OPEN) return;
+  lastMexcDealSubscriptionSyncAtMs = Date.now();
+
+  const activeInstrumentIds = new Set(
+    Array.from(activeEventsById.values(), (event) => event.instrument_id)
+  );
+  const desiredSymbols = new Set<string>();
+  for (const meta of activeInstrumentsByMexcSymbol.values()) {
+    if (activeInstrumentIds.has(meta.instrumentId)) desiredSymbols.add(meta.mexcSymbol);
+  }
+
+  for (const symbol of subscribedDealSymbols) {
+    if (desiredSymbols.has(symbol)) continue;
+    try {
+      ws.send(JSON.stringify({ method: 'unsub.deal', param: { symbol } }));
+      subscribedDealSymbols.delete(symbol);
+      recentDealPricesBySymbol.delete(symbol);
+    } catch {
+      // Keep the symbol marked as subscribed until the socket reconnects.
+    }
+  }
+
+  for (const symbol of desiredSymbols) {
+    if (subscribedDealSymbols.has(symbol)) continue;
+    try {
+      ws.send(JSON.stringify({ method: 'sub.deal', param: { symbol, reduce: false } }));
+      subscribedDealSymbols.add(symbol);
+    } catch {
+      // The next event lifecycle sync or reconnect will retry this subscription.
+    }
+  }
+}
+
 function connectMexcPriceWs(): void {
   console.log(`[PriceDiag] connect_invoked collectorActive=${collectorActive}`);
   if (!collectorActive) {
@@ -4496,12 +4794,7 @@ function connectMexcPriceWs(): void {
 
   clearMexcPriceWsTimers();
   if (mexcPriceWs) {
-    try {
-      mexcPriceWs.removeAllListeners();
-      mexcPriceWs.terminate();
-    } catch {
-      // Ignore cleanup errors
-    }
+    terminateWebSocketQuietly(mexcPriceWs);
     mexcPriceWs = null;
   }
 
@@ -4530,9 +4823,11 @@ function connectMexcPriceWs(): void {
     }
 
     appendCollectorLog('PRICE_WS_CONNECT', `MEXC PRICE_WS connected (${sessionId})`);
+    subscribedDealSymbols.clear();
 
     try {
       ws.send(JSON.stringify({ method: 'sub.tickers', param: {} }));
+      syncMexcDealSubscriptions();
       mexcPriceWsSubscribeSent = true;
       mexcPriceWsSubscribeSentAt = new Date().toISOString();
     } catch (err) {
@@ -4573,8 +4868,42 @@ function connectMexcPriceWs(): void {
         symbol?: string;
       };
 
+      if (parsed.channel === 'rs.sub.deal') {
+        mexcDealSubscriptionAckCount += 1;
+        return;
+      }
+      if (parsed.channel === 'rs.error') {
+        mexcDealSubscriptionErrorCount += 1;
+        const detail = typeof parsed.data === 'string' ? parsed.data : JSON.stringify(parsed.data ?? null);
+        if (Date.now() - mexcDealLastErrorLogAtMs >= 30_000) {
+          mexcDealLastErrorLogAtMs = Date.now();
+          appendCollectorLog('PRICE_WS_SUBSCRIPTION_ERROR', `MEXC PRICE_WS subscription errors=${mexcDealSubscriptionErrorCount}: ${detail}`, 'warn');
+        }
+        return;
+      }
       if (parsed.channel === 'pong') {
         logPriceWsFrameEvent('pong_received');
+        return;
+      }
+      if (parsed.channel === 'push.deal' && parsed.data && typeof parsed.data === 'object') {
+        mexcDealMessageCount += 1;
+        mexcDealLastMessageAt = new Date().toISOString();
+        const deal = parsed.data as { p?: unknown; t?: unknown };
+        const symbol = typeof parsed.symbol === 'string' ? parsed.symbol.trim() : '';
+        const price = Number(deal.p);
+        if (!symbol || !subscribedDealSymbols.has(symbol) || !Number.isFinite(price) || price <= 0) return;
+        const meta = activeInstrumentsByMexcSymbol.get(symbol);
+        if (!meta) return;
+
+        const now = new Date();
+        recentDealPricesBySymbol.set(symbol, { price, receivedAtMs: now.getTime() });
+        const ticker = inMemoryTickers.get(meta.instrumentId);
+        if (ticker) {
+          ticker.lastPrice = price;
+          ticker.updatedAt = now;
+        }
+        recordPriceDiagSource('MEXC_DEAL_WS', 1, now.toISOString());
+        onPriceTickForCrossDetection(meta, price, now);
         return;
       }
       if (parsed.channel === 'push.ticker') {
@@ -4672,6 +5001,7 @@ function connectMexcPriceWs(): void {
     }
     mexcPriceWsSubscribeSent = false;
     mexcPriceWsSubscribeSentAt = null;
+    subscribedDealSymbols.clear();
     const reasonText = reasonBuf ? reasonBuf.toString() : '';
     const reason = `MEXC PRICE_WS closed (code ${code}${reasonText ? `: ${reasonText}` : ''})`;
     appendCollectorLog('PRICE_WS_CLOSE', `${reason} (${sessionId})`, 'warn');
@@ -5044,6 +5374,7 @@ interface KlineCloseRestConfirmTask {
   newTSec: number;
   boundaryMs: number;
   detectedAtIso: string;
+  overdueRecovery?: boolean;
   lastPushedOld: {
     tSec: number;
     o: number;
@@ -5110,6 +5441,7 @@ let klineCloseEventSeq = 0;
 const klineRecentCloseEvents: KlineCloseEventRecord[] = [];
 const klinePendingConfirmByPair = new Map<string, PendingConfirmEntry>();
 const klineCloseConfirmInFlightKeys = new Set<string>();
+const candleConfirmationPendingEventKeys = new Set<string>();
 
 function mapMexcIntervalToTimeframe(interval: string): BackfillTimeframe | null {
   switch (interval) {
@@ -5365,11 +5697,7 @@ async function checkKlineStartupGapAndCatchUp(
   }
 }
 
-async function fetchSingleMexcRestClosedCandle(
-  mexcSymbol: string,
-  interval: MexcKlineInterval,
-  targetTSec: number
-): Promise<{
+interface ConfirmedRestCandle {
   tSec: number;
   o: number;
   h: number;
@@ -5377,12 +5705,15 @@ async function fetchSingleMexcRestClosedCandle(
   c: number;
   q: number | null;
   a: number | null;
-} | null> {
-  const params = new URLSearchParams({
-    interval,
-    start: String(Math.max(0, targetTSec - 86400)),
-    end: String(targetTSec + 86400 * 35),
-  });
+}
+
+async function fetchMexcRestKlineRows(
+  mexcSymbol: string,
+  interval: MexcKlineInterval | 'Min60',
+  startTSec: number,
+  endTSec: number
+): Promise<ConfirmedRestCandle[]> {
+  const params = new URLSearchParams({ interval, start: String(startTSec), end: String(endTSec) });
   const url = `${MEXC_CONTRACT_KLINE_BASE_URL}/${encodeURIComponent(mexcSymbol)}?${params.toString()}`;
 
   await acquireKlineRestRateLimitSlot();
@@ -5421,9 +5752,10 @@ async function fetchSingleMexcRestClosedCandle(
   const vols = Array.isArray(data?.vol) ? data.vol : [];
   const amounts = Array.isArray(data?.amount) ? data.amount : [];
 
+  const rows: ConfirmedRestCandle[] = [];
   for (let i = 0; i < times.length; i += 1) {
     const tSec = Number(times[i]);
-    if (tSec !== targetTSec) continue;
+    if (!Number.isFinite(tSec) || tSec < startTSec || tSec > endTSec) continue;
     const o = Number(opens[i]);
     const h = Number(highs[i]);
     const l = Number(lows[i]);
@@ -5437,9 +5769,9 @@ async function fetchSingleMexcRestClosedCandle(
       !Number.isFinite(c) ||
       h < l
     ) {
-      return null;
+      continue;
     }
-    return {
+    rows.push({
       tSec,
       o,
       h,
@@ -5447,10 +5779,64 @@ async function fetchSingleMexcRestClosedCandle(
       c,
       q: Number.isFinite(qNum) ? qNum : null,
       a: Number.isFinite(aNum) ? aNum : null,
-    };
+    });
   }
 
-  return null;
+  return rows.sort((a, b) => a.tSec - b.tSec);
+}
+
+async function fetchSingleMexcRestClosedCandle(
+  mexcSymbol: string,
+  interval: MexcKlineInterval,
+  timeframe: BackfillTimeframe,
+  targetTSec: number
+): Promise<ConfirmedRestCandle | null> {
+  const endTSec = Math.floor(computeCandleCloseTimeMs(targetTSec * 1000, timeframe) / 1000) - 1;
+  const rows = await fetchMexcRestKlineRows(mexcSymbol, interval, targetTSec, endTSec);
+  return rows.find((row) => row.tSec === targetTSec) ?? null;
+}
+
+async function fetchRecentPageClosedCandle(
+  mexcSymbol: string,
+  timeframe: BackfillTimeframe,
+  targetTSec: number
+): Promise<ConfirmedRestCandle | null> {
+  const bars = await fetchMexcKlinePage(mexcSymbol, timeframe);
+  const targetOpenMs = targetTSec * 1000;
+  const bar = bars?.find((item) => item.openTimeMs === targetOpenMs);
+  if (!bar) return null;
+  return {
+    tSec: targetTSec,
+    o: bar.openPrice,
+    h: bar.highPrice,
+    l: bar.lowPrice,
+    c: bar.closePrice,
+    q: bar.volumeContracts,
+    a: bar.turnoverUsd,
+  };
+}
+
+async function fetchFourHourCandleFromHourlyBars(
+  mexcSymbol: string,
+  targetTSec: number
+): Promise<ConfirmedRestCandle | null> {
+  const hourSec = 60 * 60;
+  const rows = await fetchMexcRestKlineRows(mexcSymbol, 'Min60', targetTSec, targetTSec + 4 * hourSec - 1);
+  const byOpenTime = new Map(rows.map((row) => [row.tSec, row]));
+  const hourlyBars = Array.from({ length: 4 }, (_, index) => byOpenTime.get(targetTSec + index * hourSec));
+  if (hourlyBars.some((bar) => !bar)) return null;
+  const bars = hourlyBars as ConfirmedRestCandle[];
+  const quantities = bars.map((bar) => bar.q).filter((value): value is number => value !== null);
+  const amounts = bars.map((bar) => bar.a).filter((value): value is number => value !== null);
+  return {
+    tSec: targetTSec,
+    o: bars[0].o,
+    h: Math.max(...bars.map((bar) => bar.h)),
+    l: Math.min(...bars.map((bar) => bar.l)),
+    c: bars[3].c,
+    q: quantities.length === 4 ? quantities.reduce((sum, value) => sum + value, 0) : null,
+    a: amounts.length === 4 ? amounts.reduce((sum, value) => sum + value, 0) : null,
+  };
 }
 
 async function upsertConfirmedClosedCandleInTransaction(
@@ -5603,6 +5989,25 @@ async function upsertConfirmedClosedCandleInTransaction(
 
 function scheduleKlineCloseRestConfirmation(task: KlineCloseRestConfirmTask): void {
   const inflightKey = `${task.mexcSymbol}|${task.timeframe}|${task.oldTSec}`;
+  if (task.overdueRecovery) {
+    const eventPendingKey = candleConfirmationEventKey(task.instrumentId, task.timeframe, task.oldTSec);
+    const isNewPendingKey = !candleConfirmationPendingEventKeys.has(eventPendingKey);
+    candleConfirmationPendingEventKeys.add(eventPendingKey);
+    if (isNewPendingKey) {
+      for (const event of activeEventsById.values()) {
+        if (
+          event.instrument_id === task.instrumentId &&
+          event.timeframe === task.timeframe &&
+          Math.floor(new Date(event.forming_candle_open_time).getTime() / 1000) === task.oldTSec
+        ) {
+          broadcastScannerMessage('EVENT_UPDATED', {
+            event_id: event.event_id,
+            candle_confirmation_pending: true,
+          });
+        }
+      }
+    }
+  }
   if (klineCloseConfirmInFlightKeys.has(inflightKey)) {
     return;
   }
@@ -5629,15 +6034,44 @@ function scheduleKlineCloseRestConfirmation(task: KlineCloseRestConfirmTask): vo
         }
 
         try {
-          const restBar = await fetchSingleMexcRestClosedCandle(
-            task.mexcSymbol,
-            task.interval,
-            task.oldTSec
-          );
+          let restBar: ConfirmedRestCandle | null = null;
+          const confirmationErrors: string[] = [];
+          try {
+            restBar = await fetchSingleMexcRestClosedCandle(
+              task.mexcSymbol,
+              task.interval,
+              task.timeframe,
+              task.oldTSec
+            );
+          } catch (error) {
+            confirmationErrors.push(`exact range: ${error instanceof Error ? error.message : String(error)}`);
+          }
+          let confirmationSource = 'exact range';
+          if (!restBar) {
+            try {
+              restBar = await fetchRecentPageClosedCandle(task.mexcSymbol, task.timeframe, task.oldTSec);
+              if (restBar) confirmationSource = 'recent candle page';
+            } catch (error) {
+              confirmationErrors.push(`recent candle page: ${error instanceof Error ? error.message : String(error)}`);
+            }
+          }
+          if (!restBar && task.timeframe === '4H') {
+            try {
+              restBar = await fetchFourHourCandleFromHourlyBars(task.mexcSymbol, task.oldTSec);
+              if (restBar) confirmationSource = 'four complete hourly candles';
+            } catch (error) {
+              confirmationErrors.push(`hourly fallback: ${error instanceof Error ? error.message : String(error)}`);
+            }
+          }
 
           if (!restBar) {
-            throw new Error(
-              `REST kline response did not contain closed bar for t=${task.oldTSec}`
+            const detail = confirmationErrors.length > 0 ? ` (${confirmationErrors.join('; ')})` : '';
+            throw new Error(`No confirmed ${task.timeframe} candle returned for t=${task.oldTSec}${detail}`);
+          }
+          if (confirmationSource !== 'exact range') {
+            appendCollectorLog(
+              'KLINE_CLOSE_REST_FALLBACK',
+              `Confirmed ${task.mexcSymbol} ${task.timeframe} candle t=${task.oldTSec} from ${confirmationSource}.`
             );
           }
 
@@ -5714,7 +6148,10 @@ function scheduleKlineCloseRestConfirmation(task: KlineCloseRestConfirmTask): vo
           );
 
           // Clear any prior PENDING_CONFIRM for this symbol+timeframe
-          klinePendingConfirmByPair.delete(`${task.mexcSymbol}|${task.timeframe}`);
+          klinePendingConfirmByPair.delete(pendingCandleConfirmationKey(task.mexcSymbol, task.timeframe, task.oldTSec));
+          candleConfirmationPendingEventKeys.delete(
+            candleConfirmationEventKey(task.instrumentId, task.timeframe, task.oldTSec)
+          );
 
           const confirmedAtIso = new Date().toISOString();
           if (eventRecord) {
@@ -5749,8 +6186,8 @@ function scheduleKlineCloseRestConfirmation(task: KlineCloseRestConfirmTask): vo
       if (eventRecord) {
         eventRecord.status = 'PENDING_CONFIRM';
       }
-      const pairKey = `${task.mexcSymbol}|${task.timeframe}`;
-      klinePendingConfirmByPair.set(pairKey, {
+      const pendingKey = pendingCandleConfirmationKey(task.mexcSymbol, task.timeframe, task.oldTSec);
+      klinePendingConfirmByPair.set(pendingKey, {
         symbol: task.mexcSymbol,
         instrumentId: task.instrumentId,
         timeframe: task.timeframe,
@@ -5763,12 +6200,26 @@ function scheduleKlineCloseRestConfirmation(task: KlineCloseRestConfirmTask): vo
         attempts: KLINE_CLOSE_REST_CONFIRM_MAX_TRIES,
         lastError,
       });
+      candleConfirmationPendingEventKeys.add(
+        candleConfirmationEventKey(task.instrumentId, task.timeframe, task.oldTSec)
+      );
 
       appendCollectorLog(
         'KLINE_PENDING_CONFIRM',
         `PENDING_CONFIRM symbol=${task.mexcSymbol} interval=${task.interval} timeframe=${task.timeframe} old_t=${task.oldTSec} after ${KLINE_CLOSE_REST_CONFIRM_MAX_TRIES} tries (reference left unchanged, pushed values not stored): ${lastError ?? 'unknown error'}`,
         'warn'
       );
+      const affectedEvents = Array.from(activeEventsById.values()).filter((event) =>
+        event.instrument_id === task.instrumentId &&
+        event.timeframe === task.timeframe &&
+        Math.floor(new Date(event.forming_candle_open_time).getTime() / 1000) === task.oldTSec
+      );
+      for (const event of affectedEvents) {
+        broadcastScannerMessage('EVENT_UPDATED', {
+          event_id: event.event_id,
+          candle_confirmation_pending: true,
+        });
+      }
     } finally {
       klineCloseConfirmInFlightKeys.delete(inflightKey);
     }
@@ -5880,12 +6331,7 @@ function connectMexcKlineWs(): void {
   subscribedKlinePairs.clear();
 
   if (mexcKlineWs) {
-    try {
-      mexcKlineWs.removeAllListeners();
-      mexcKlineWs.terminate();
-    } catch {
-      // Ignore cleanup errors
-    }
+    terminateWebSocketQuietly(mexcKlineWs);
     mexcKlineWs = null;
   }
 
@@ -6035,6 +6481,7 @@ function connectMexcKlineWs(): void {
 
       // Startup gap check on the first push per symbol/interval
       if (
+            startupEventReconciliationReady &&
             !startupGapCheckedKlinePairs.has(pairKey)
       ) {
         startupGapCheckedKlinePairs.add(pairKey);
@@ -6378,9 +6825,9 @@ async function computeLiveDerivedFormingCandles(
 export type AllCandleTimeframe = (typeof ALL_CANDLE_TIMEFRAMES)[number];
 const configuredEventUpdatedIntervalMs = Number(process.env.EVENT_UPDATED_WS_THROTTLE_MS);
 const EVENT_UPDATED_WS_THROTTLE_MS = Number.isFinite(configuredEventUpdatedIntervalMs) &&
-  configuredEventUpdatedIntervalMs >= 1000 && configuredEventUpdatedIntervalMs <= 2000
+  configuredEventUpdatedIntervalMs >= 50 && configuredEventUpdatedIntervalMs <= 2000
   ? Math.round(configuredEventUpdatedIntervalMs)
-  : 1000;
+  : 100;
 const RATE_DIAG_ENABLED = process.env.RATE_DIAG === '1';
 const PROBE_SUB_TICKER_ENABLED = process.env.PROBE_SUB_TICKER === '1';
 let lastMexcTickerPushAtMs: number | null = null;
@@ -7093,7 +7540,41 @@ function stripInternalActiveEventFields(ev: InMemoryActiveEvent): Record<string,
     source: ev.source,
     timeframe_health: ev.timeframe_health,
     data_quality: ev.data_quality,
+    candle_confirmation_pending: isCandleConfirmationPending(
+      ev.instrument_id,
+      ev.timeframe,
+      ev.forming_candle_open_time
+    ),
   };
+}
+
+function pendingCandleConfirmationKey(symbol: string, timeframe: BackfillTimeframe, openTimeSec: number): string {
+  return `${symbol}|${timeframe}|${openTimeSec}`;
+}
+
+function candleConfirmationEventKey(instrumentId: string, timeframe: AllCandleTimeframe, openTimeSec: number): string {
+  return `${instrumentId}|${timeframe}|${openTimeSec}`;
+}
+
+function isCandleConfirmationPending(
+  instrumentId: string,
+  timeframe: BackfillTimeframe | AllCandleTimeframe,
+  formingOpenTime: string | Date
+): boolean {
+  const formingOpenMs = new Date(formingOpenTime).getTime();
+  if (!Number.isFinite(formingOpenMs)) return false;
+  const formingOpenSec = Math.floor(formingOpenMs / 1000);
+  if (candleConfirmationPendingEventKeys.has(candleConfirmationEventKey(instrumentId, timeframe, formingOpenSec))) {
+    return true;
+  }
+  for (const pending of klinePendingConfirmByPair.values()) {
+    if (
+      pending.instrumentId === instrumentId &&
+      pending.timeframe === timeframe &&
+      pending.oldTSec === formingOpenSec
+    ) return true;
+  }
+  return false;
 }
 
 function computeExpectedCloseTimeMsForAnyTimeframe(
@@ -7174,7 +7655,7 @@ async function loadLatestLiquiditySnapshotsIntoCache(): Promise<void> {
   }
 }
 
-async function syncKlineSubscriptionsFromLatestSnapshotOnBootstrap(): Promise<number> {
+async function syncKlineSubscriptionsFromLatestSnapshotOnBootstrap(enqueueBackfill = true): Promise<number> {
   const res = await pool.query<{
     instrument_id: string;
     mexc_symbol: string;
@@ -7209,7 +7690,9 @@ async function syncKlineSubscriptionsFromLatestSnapshotOnBootstrap(): Promise<nu
   }));
   const selected = selectTrackedKlineCandidates(candidates);
   syncKlineSubscriptions(selected.map((candidate) => candidate.mexcSymbol));
-  void enqueueQualifiedSymbolsForKlineBackfill(selected.map(({ instrumentId, mexcSymbol }) => ({ instrumentId, mexcSymbol })));
+  if (enqueueBackfill) {
+    void enqueueQualifiedSymbolsForKlineBackfill(selected.map(({ instrumentId, mexcSymbol }) => ({ instrumentId, mexcSymbol })));
+  }
   return selected.length;
 }
 
@@ -7357,7 +7840,8 @@ function getExpectedLatestCalendarCandleCloseMs(
 async function refreshExpiredReferenceCandlesForScan(
   candidate: BackfillCandidate,
   nowMs: number,
-  scanStats: { runId: string; fetched: number; skippedFresh: number }
+  scanStats: { runId: string; fetched: number; skippedFresh: number },
+  latestDerivedOnly = false
 ): Promise<Map<AllCandleTimeframe, string>> {
   const failures = new Map<AllCandleTimeframe, string>();
   let monthlyReferenceRefreshed = false;
@@ -7426,7 +7910,11 @@ async function refreshExpiredReferenceCandlesForScan(
       }
     } else {
       try {
-        await buildDerivedCalendarCandlesFromM(candidate.instrumentId);
+        if (latestDerivedOnly) {
+          await refreshLatestDerivedReferenceCandlesFromM(candidate.instrumentId, nowMs);
+        } else {
+          await buildDerivedCalendarCandlesFromM(candidate.instrumentId);
+        }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         for (const timeframe of staleDerivedTimeframes) failures.set(timeframe, message);
@@ -7435,6 +7923,73 @@ async function refreshExpiredReferenceCandlesForScan(
   }
 
   return failures;
+}
+
+async function refreshTrackedReferenceCandlesForStartup(): Promise<void> {
+  const candidates = Array.from(activeInstrumentsByMexcSymbol.values())
+    .filter((meta) => trackedKlineSymbols.has(meta.mexcSymbol) && !isExcludedStockSymbol(meta.mexcSymbol))
+    .map((meta) => ({ instrumentId: meta.instrumentId, mexcSymbol: meta.mexcSymbol, isPerpetual: true }));
+  const nowMs = Date.now();
+  const stats = { runId: `startup-reference-${nowMs}`, fetched: 0, skippedFresh: 0 };
+  let nextIndex = 0;
+  let refreshed = 0;
+  let failed = 0;
+
+  const workers = Array.from({ length: 6 }, async () => {
+    while (collectorActive && nextIndex < candidates.length) {
+      const candidate = candidates[nextIndex++];
+      if (!candidate) continue;
+      try {
+        const failures = await refreshExpiredReferenceCandlesForScan(candidate, nowMs, stats, true);
+        if (failures.size > 0) failed += failures.size;
+        else refreshed += 1;
+      } catch (error) {
+        failed += 1;
+        console.warn(`[Bootstrap] reference refresh failed symbol=${candidate.mexcSymbol}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  });
+  await Promise.all(workers);
+  if (!collectorActive) {
+    throw new Error('Collector lock lost during startup reference reconciliation');
+  }
+  await loadAllReferenceCandlesIntoCache();
+  appendCollectorLog(
+    'STARTUP_REFERENCE_CANDLES_RECONCILED',
+    `Startup reference refresh complete symbols=${candidates.length} refreshed=${refreshed} failures=${failed} rest_requests=${stats.fetched} cached_fresh=${stats.skippedFresh}.`
+  );
+  console.info(`[Bootstrap] current reference candles reconciled symbols=${candidates.length} refreshed=${refreshed} failures=${failed} rest_requests=${stats.fetched} cached_fresh=${stats.skippedFresh}`);
+}
+
+function eventMatchesCurrentReferenceCandle(event: {
+  instrument_id: string;
+  timeframe: AllCandleTimeframe;
+  reference_side: ReferenceSide;
+  reference_candle_open_time: Date | string;
+  forming_candle_open_time: Date | string;
+  reference_level?: string | number;
+  reference_high?: string | number;
+  reference_low?: string | number;
+}): boolean {
+  const reference = referenceCandlesCache.get(`${event.instrument_id}|${event.timeframe}`);
+  if (!reference || !isReferenceCandleCurrent(reference, event.timeframe, Date.now())) return false;
+  const expectedLevel = event.reference_side === 'HIGH' ? reference.referenceHigh : reference.referenceLow;
+  return new Date(event.reference_candle_open_time).getTime() === Date.parse(reference.referenceCandleOpenTimeIso) &&
+    new Date(event.forming_candle_open_time).getTime() === reference.referenceCandleCloseTimeMs &&
+    (event.reference_high === undefined || Number(event.reference_high) === reference.referenceHigh) &&
+    (event.reference_low === undefined || Number(event.reference_low) === reference.referenceLow) &&
+    (event.reference_level === undefined || Number(event.reference_level) === expectedLevel);
+}
+
+function isReferenceCandleCurrent(
+  reference: CachedReferenceCandle,
+  timeframe: AllCandleTimeframe,
+  nowMs: number
+): boolean {
+  const expectedCloseMs = timeframe === '3M' || timeframe === '6M' || timeframe === '1Y'
+    ? getExpectedLatestCalendarCandleCloseMs(nowMs, timeframe)
+    : getExpectedLatestClosedCandleCloseMs(nowMs, timeframe);
+  return reference.referenceCandleCloseTimeMs === expectedCloseMs;
 }
 
 async function loadActiveEventsFromDbOnStartup(): Promise<void> {
@@ -7517,7 +8072,12 @@ async function loadActiveEventsFromDbOnStartup(): Promise<void> {
   );
 
   const nowMs = Date.now();
+  let skippedStaleReferenceEvents = 0;
   for (const row of res.rows) {
+    if (!eventMatchesCurrentReferenceCandle(row)) {
+      skippedStaleReferenceEvents += 1;
+      continue;
+    }
     const formingOpenIso = new Date(row.forming_candle_open_time).toISOString();
     const refOpenIso = new Date(row.reference_candle_open_time).toISOString();
     const detectedIso = new Date(row.detected_at).toISOString();
@@ -7583,7 +8143,7 @@ async function loadActiveEventsFromDbOnStartup(): Promise<void> {
 
   appendCollectorLog(
     'ACTIVE_EVENTS_RELOADED',
-    `Reloaded ${res.rows.length} active_events into memory on startup (all symbols start UNARMED).`
+    `Reloaded ${activeEventsById.size} current-reference active_events on startup; skipped ${skippedStaleReferenceEvents} stale-reference rows (all symbols start UNARMED).`
   );
 }
 
@@ -7982,6 +8542,7 @@ async function createActiveEventAndBroadcast(params: {
 
     activeEventsByLifecycleKey.set(lKey, memEvent);
     activeEventsById.set(memEvent.event_id, memEvent);
+    syncMexcDealSubscriptions();
 
     // Rule 6: EVENT_CREATED immediately on creation (full row)
     broadcastScannerMessage('EVENT_CREATED', stripInternalActiveEventFields(memEvent));
@@ -8125,6 +8686,10 @@ async function seedAlreadyCrossedReferenceLevels(timeframes: readonly AllCandleT
     for (const timeframe of timeframes) {
       const refCandle = referenceCandlesCache.get(`${meta.instrumentId}|${timeframe}`);
       if (!refCandle) { counters.skipNoRefCandle += 1; continue; }
+      if (!isReferenceCandleCurrent(refCandle, timeframe, seededAtMs)) {
+        counters.skipNoRefCandle += 1;
+        continue;
+      }
       const formingCloseMs = computeExpectedCloseTimeMsForAnyTimeframe(
         refCandle.referenceCandleCloseTimeMs,
         timeframe
@@ -8144,30 +8709,25 @@ async function seedAlreadyCrossedReferenceLevels(timeframes: readonly AllCandleT
         }
 
         const referenceLevel = side === 'HIGH' ? refCandle.referenceHigh : refCandle.referenceLow;
-        const alreadyCrossed = side === 'HIGH'
-          ? ticker.lastPrice > referenceLevel
-          : ticker.lastPrice < referenceLevel;
-        if (!alreadyCrossed) { counters.skipNotCrossed += 1; continue; }
 
-        const crossCandleRes = await pool.query<{ candle_open_time: Date }>(
-          `
-            SELECT candle_open_time
-            FROM candles
-            WHERE instrument_id = $1::varchar(64)
-              AND timeframe = $2::varchar(4)
-              AND candle_open_time > $3::timestamptz
-              AND candle_open_time <= $4::timestamptz
-              AND ($5::varchar(4) = 'HIGH' AND high_price > $6::numeric
-                OR $5::varchar(4) = 'LOW' AND low_price < $6::numeric)
-            ORDER BY candle_open_time ASC
-            LIMIT 1
-          `,
-          [meta.instrumentId, timeframe, refCandle.referenceCandleOpenTimeIso, seededAt.toISOString(), side, referenceLevel]
-        );
-        if (crossCandleRes.rows.length === 0) {
-          console.warn(`[Seed] skipped without crossing candle symbol=${meta.mexcSymbol} timeframe=${timeframe} side=${side}`);
+        let recoveredCrossAt: number | null = null;
+        try {
+          const recovered = await findFirstMin1CrossAge(
+            meta.mexcSymbol,
+            timeframe,
+            refCandle.referenceCandleCloseTimeMs,
+            refCandle.referenceHigh,
+            refCandle.referenceLow,
+            seededAtMs
+          );
+          recoveredCrossAt = side === 'HIGH' ? recovered.high : recovered.low;
+        } catch (error) {
+          console.warn(`[Seed] Min1 recovery failed symbol=${meta.mexcSymbol} timeframe=${timeframe} side=${side}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        if (recoveredCrossAt === null) {
+          counters.skipNotCrossed += 1;
+          console.warn(`[Seed] skipped without Min1 crossing candle symbol=${meta.mexcSymbol} timeframe=${timeframe} side=${side}`);
         } else {
-          const seededDetectedAt = crossCandleRes.rows[0].candle_open_time;
           counters.createAttempted += 1;
           await createActiveEventAndBroadcast({
             meta,
@@ -8176,7 +8736,7 @@ async function seedAlreadyCrossedReferenceLevels(timeframes: readonly AllCandleT
             refCandle,
             triggerPrice: ticker.lastPrice,
             currentPrice: ticker.lastPrice,
-            now: seededDetectedAt,
+            now: new Date(recoveredCrossAt),
             detectionSource: 'CATCHUP',
           });
         }
@@ -8207,6 +8767,7 @@ function onPriceTickForCrossDetection(
     logPriceDiag('price_update_reasons', 1, JSON.stringify(priceDiagReasonTotals));
     return;
   }
+  if (!startupEventReconciliationReady) return;
 
   // Update any existing active events for this instrument (even if symbol later left liquidity set)
   let matchingActiveEvents = 0;
@@ -8737,6 +9298,7 @@ async function resolveActiveEventsForClosedCandleInTransaction(
   for (const item of postCommitBroadcasts) {
     activeEventsByLifecycleKey.delete(item.lifecycleKey);
     activeEventsById.delete(item.eventId);
+    syncMexcDealSubscriptions();
 
     if (item.outcome === 'SAME_LEVEL') {
       sameLevelResolutionCount += 1;
@@ -8854,7 +9416,7 @@ async function resolveDerivedActiveEventsAfterMConfirm(
   }
 }
 
-// Step 5.7 Rule 6: Broadcast EVENT_UPDATED at most once per second per event, and only if something changed
+// Step 5.7 Rule 6: Broadcast EVENT_UPDATED at the configured per-event cadence, only when something changed
 function flushThrottledEventBroadcasts(): void {
   if (!collectorActive) {
     const dirtyCount = Array.from(activeEventsById.values()).filter((ev) => ev._dirtyForBroadcast).length;
@@ -8915,6 +9477,11 @@ function flushThrottledEventBroadcasts(): void {
       ask_depth_10_usd: ev.ask_depth_10_usd,
       is_liquidity_qualified: ev.is_liquidity_qualified,
       last_updated_at: ev.last_updated_at,
+      candle_confirmation_pending: isCandleConfirmationPending(
+        ev.instrument_id,
+        ev.timeframe,
+        ev.forming_candle_open_time
+      ),
     });
     eventBroadcastCounters.updated += 1;
   }
@@ -9163,6 +9730,7 @@ async function runOverdueEventResolver(): Promise<void> {
             newTSec,
             boundaryMs: grp.formingCloseMs,
             detectedAtIso: new Date().toISOString(),
+            overdueRecovery: true,
             lastPushedOld: {
               tSec: oldTSec,
               o: 0,
@@ -9198,7 +9766,9 @@ async function runOverdueEventResolver(): Promise<void> {
 
 function startEventLifecycleTimers(): void {
   stopEventLifecycleTimers();
+  syncMexcDealSubscriptions();
   eventUpdateBroadcastInterval = setInterval(() => {
+    if (Date.now() - lastMexcDealSubscriptionSyncAtMs >= 1000) syncMexcDealSubscriptions();
     flushThrottledEventBroadcasts();
     flushLiveClusterBroadcasts();
   }, EVENT_UPDATED_WS_THROTTLE_MS);
@@ -9352,12 +9922,7 @@ async function stopCollectorRuntime(reason: string, releaseAdvisoryLock: boolean
   }
   mexcPriceCurrentSessionId = null;
   if (mexcPriceWs) {
-    try {
-      mexcPriceWs.removeAllListeners();
-      mexcPriceWs.terminate();
-    } catch {
-      // Ignore
-    }
+    terminateWebSocketQuietly(mexcPriceWs);
     mexcPriceWs = null;
   }
   if (priceDiagInterval) {
@@ -9372,12 +9937,7 @@ async function stopCollectorRuntime(reason: string, releaseAdvisoryLock: boolean
   }
   mexcDepthCurrentSessionId = null;
   if (mexcDepthWs) {
-    try {
-      mexcDepthWs.removeAllListeners();
-      mexcDepthWs.terminate();
-    } catch {
-      // Ignore
-    }
+    terminateWebSocketQuietly(mexcDepthWs);
     mexcDepthWs = null;
   }
 
@@ -9388,12 +9948,7 @@ async function stopCollectorRuntime(reason: string, releaseAdvisoryLock: boolean
   }
   mexcKlineCurrentSessionId = null;
   if (mexcKlineWs) {
-    try {
-      mexcKlineWs.removeAllListeners();
-      mexcKlineWs.terminate();
-    } catch {
-      // Ignore
-    }
+    terminateWebSocketQuietly(mexcKlineWs);
     mexcKlineWs = null;
   }
 
@@ -9484,7 +10039,9 @@ function handleCollectorLockClientLost(reason: string): void {
   );
   void (async () => {
     await stopCollectorRuntime(`Collector lock lost: ${reason}`, false);
-    if (!collectorShuttingDown) {
+    // If bootstrap is still unwinding, its catch/finally path schedules the
+    // retry. Calling bootstrap here would be ignored by its in-progress guard.
+    if (!collectorShuttingDown && !collectorBootstrapping) {
       await bootstrapCollector();
     }
   })();
@@ -9588,6 +10145,7 @@ async function bootstrapCollector(): Promise<void> {
     return;
   }
 
+  startupEventReconciliationReady = false;
   collectorBootstrapping = true;
   appendCollectorLog('COLLECTOR_BOOTSTRAP_START', 'Starting collector bootstrap...');
   console.log('[Bootstrap] COLLECTOR_BOOTSTRAP_START Starting collector bootstrap...');
@@ -9716,16 +10274,9 @@ async function bootstrapCollector(): Promise<void> {
     console.log(`[Bootstrap] step=loadAllReferenceCandlesIntoCache phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     await loadAllReferenceCandlesIntoCache();
     console.log(`[Bootstrap] step=loadAllReferenceCandlesIntoCache phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
-    console.log(`[Bootstrap] step=loadActiveEventsFromDbOnStartup phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
-    await loadActiveEventsFromDbOnStartup();
-    console.log(`[Bootstrap] step=loadActiveEventsFromDbOnStartup phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
-    startEventLifecycleTimers();
-
-    // Part 1b: At bootstrap, start K-line subscriptions BEFORE the 3M/6M/1Y startup rebuild using the newest liquidity_snapshots run
     console.log(`[Bootstrap] step=syncKlineSubscriptionsFromLatestSnapshotOnBootstrap phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
-    await syncKlineSubscriptionsFromLatestSnapshotOnBootstrap();
+    await syncKlineSubscriptionsFromLatestSnapshotOnBootstrap(false);
     console.log(`[Bootstrap] step=syncKlineSubscriptionsFromLatestSnapshotOnBootstrap phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
-
     console.log(`[Bootstrap] step=fetchMexcBulkRestTickers phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     await fetchMexcBulkRestTickers();
     console.log(`[Bootstrap] step=fetchMexcBulkRestTickers phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
@@ -9741,6 +10292,18 @@ async function bootstrapCollector(): Promise<void> {
     console.log(`[Bootstrap] step=syncDepthSubscriptions phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     await syncDepthSubscriptions(initialTopDepthSymbols);
     console.log(`[Bootstrap] step=syncDepthSubscriptions phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
+
+    console.log(`[Bootstrap] step=refreshTrackedReferenceCandlesForStartup phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
+    await refreshTrackedReferenceCandlesForStartup();
+    console.log(`[Bootstrap] step=refreshTrackedReferenceCandlesForStartup phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
+    if (!collectorActive) throw new Error('Collector lock lost during startup reference reconciliation');
+    console.log(`[Bootstrap] step=loadActiveEventsFromDbOnStartup phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
+    await loadActiveEventsFromDbOnStartup();
+    console.log(`[Bootstrap] step=loadActiveEventsFromDbOnStartup phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
+    startEventLifecycleTimers();
+    // Start overdue event recovery once active events and reference candles are ready;
+    // the later derived-calendar rebuild can take several minutes across all symbols.
+    void runOverdueEventResolver();
 
     // Step 5.9 Startup gap reconciliation run (PRD / Q-5.9.2a-3): once collectors and the tracked list are ready
     if (!collectorActive) {
@@ -9769,12 +10332,6 @@ async function bootstrapCollector(): Promise<void> {
     await seedAlreadyCrossedReferenceLevels(['4H', 'D', 'W', 'M']);
     console.log(`[Bootstrap] step=seedAlreadyCrossedReferenceLevels timeframes=4H,D,W,M phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
 
-    console.log(`[Bootstrap] step=buildDerivedCalendarCandlesForAllStoredM phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
-    await buildDerivedCalendarCandlesForAllStoredM('startup');
-    console.log(`[Bootstrap] step=buildDerivedCalendarCandlesForAllStoredM phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
-    console.log(`[Bootstrap] step=loadAllReferenceCandlesIntoCache phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
-    await loadAllReferenceCandlesIntoCache();
-    console.log(`[Bootstrap] step=loadAllReferenceCandlesIntoCache phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     scheduleNextDerivedCalendarBoundaryRun();
 
     // Register 5-minute snapshot timer immediately so snapshots run reliably every 5 minutes
@@ -9791,7 +10348,15 @@ async function bootstrapCollector(): Promise<void> {
     console.log(`[Bootstrap] step=seedAlreadyCrossedReferenceLevels timeframes=3M,6M,1Y phase=before elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
     await seedAlreadyCrossedReferenceLevels(['3M', '6M', '1Y']);
     console.log(`[Bootstrap] step=seedAlreadyCrossedReferenceLevels timeframes=3M,6M,1Y phase=after elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
-    void runOverdueEventResolver();
+    if (!collectorActive) throw new Error('Collector lock lost during startup event reconciliation');
+    startupEventReconciliationReady = true;
+    console.log(`[Bootstrap] current-reference event reconciliation ready elapsed_ms=${Date.now() - bootstrapStartedAtMs}`);
+    void buildDerivedCalendarCandlesForAllStoredM('startup-background');
+    void enqueueQualifiedSymbolsForKlineBackfill(
+      Array.from(activeInstrumentsByMexcSymbol.values())
+        .filter((meta) => trackedKlineSymbols.has(meta.mexcSymbol) && !isExcludedStockSymbol(meta.mexcSymbol))
+        .map((meta) => ({ instrumentId: meta.instrumentId, mexcSymbol: meta.mexcSymbol }))
+    );
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Bootstrap error';
     console.log(`[PriceDiag] connect_not_reached reason=bootstrap_failed detail=${msg}`);
@@ -9904,12 +10469,18 @@ async function startServer() {
       ]);
 
       const clusters = computeLiveClusters();
+      const currentReferenceEvents = eventsResult.rows.filter((event: any) => eventMatchesCurrentReferenceCandle(event));
 
       res.json({
-        events: eventsResult.rows.map((event: any) => ({
+        events: currentReferenceEvents.map((event: any) => ({
           ...event,
           current_price: currentPriceOverrides?.get(event.instrument_id) ?? event.current_price,
           age: event.detected_at,
+          candle_confirmation_pending: isCandleConfirmationPending(
+            event.instrument_id,
+            event.timeframe,
+            event.forming_candle_open_time
+          ),
         })),
         clusters,
         providers: providersResult.rows,
@@ -14163,6 +14734,13 @@ async function startServer() {
         sameLevelCount: sameLevelResolutionCount,
         overdueResolverState: { ...overdueResolverState },
         broadcastCounters: { ...eventBroadcastCounters },
+        priceFeedDiagnostics: {
+          subscribedDealSymbols: subscribedDealSymbols.size,
+          dealSubscriptionAcks: mexcDealSubscriptionAckCount,
+          dealSubscriptionErrors: mexcDealSubscriptionErrorCount,
+          dealMessages: mexcDealMessageCount,
+          lastDealMessageAt: mexcDealLastMessageAt,
+        },
         dbWriteCounters: { ...eventDbWriteCounters },
         onConflictHits: eventDbWriteCounters.onConflictHits,
         healthStatus: healthByComponent,

@@ -71,7 +71,7 @@ let livePriceSocketCloseCount = 0;
 let priceDiagReceivedCount = 0;
 let priceDiagReceivedLastLoggedAt = 0;
 const pendingLiveEventUpdates = new Map<string, ScannerEventMessage>();
-let liveEventFlushTimer: number | null = null;
+let liveEventFlushFrame: number | null = null;
 let liveEventMetricsTimer: number | null = null;
 let liveEventMessagesReceived = 0;
 let liveEventFlushes = 0;
@@ -129,7 +129,12 @@ function connectLivePriceSocket(get: () => ScannerStoreState): void {
     try {
       const message = JSON.parse(String(event.data)) as Record<string, unknown>;
       logPriceDiagClientMessageType(typeof message.type === 'string' ? message.type : 'unknown');
-      if (message.type !== 'EVENT_UPDATED' || typeof message.payload !== 'object' || message.payload === null || Array.isArray(message.payload)) return;
+      if (typeof message.payload !== 'object' || message.payload === null || Array.isArray(message.payload)) return;
+      if (message.type === 'EVENT_CREATED') {
+        get().applyLiveEventMessage({ type: 'EVENT_CREATED', payload: message.payload as Record<string, unknown> });
+        return;
+      }
+      if (message.type !== 'EVENT_UPDATED') return;
       priceDiagReceivedCount += 1; priceDiagLastMessageAt = new Date().toISOString(); if (Date.now() - priceDiagReceivedLastLoggedAt >= 5000) { priceDiagReceivedLastLoggedAt = Date.now(); console.log(`[PriceDiag] client_event_updated_received count=${priceDiagReceivedCount} last_message_at=${priceDiagLastMessageAt}`); }
       get().queueLiveEventUpdate({ type: 'EVENT_UPDATED', payload: message.payload as Record<string, unknown> });
     } catch {
@@ -169,8 +174,14 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
   setLiveEvents: (events) => set((state) => ({ events: normalizeServerEvents(events), eventOrderVersion: state.eventOrderVersion + 1 })),
 
   applyLiveEventMessage: (message) => {
-    const events = reduceLiveEvents(get().events, message);
-    set((state) => ({ events, ...(message.type !== 'EVENT_UPDATED' ? { eventOrderVersion: state.eventOrderVersion + 1 } : {}) }));
+    const currentEvents = get().events;
+    const eventId = typeof message.payload.event_id === 'string' ? message.payload.event_id : null;
+    if (message.type === 'EVENT_CREATED' && eventId && currentEvents.some((event) => event.id === eventId)) return;
+    const events = reduceLiveEvents(currentEvents, message);
+    const nextEvents = message.type === 'EVENT_CREATED' && eventId
+      ? events.map((event) => event.id === eventId ? { ...event, newUntil: Date.now() + 15_000 } : event)
+      : events;
+    set((state) => ({ events: nextEvents, ...(message.type !== 'EVENT_UPDATED' ? { eventOrderVersion: state.eventOrderVersion + 1 } : {}) }));
   },
 
   queueLiveEventUpdate: (message) => {
@@ -178,8 +189,9 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
     if (message.type !== 'EVENT_UPDATED' || !eventId) return;
     pendingLiveEventUpdates.set(eventId, message);
     liveEventMessagesReceived += 1;
-    if (liveEventFlushTimer === null) {
-      liveEventFlushTimer = window.setInterval(() => {
+    if (liveEventFlushFrame === null) {
+      liveEventFlushFrame = window.requestAnimationFrame(() => {
+        liveEventFlushFrame = null;
         if (pendingLiveEventUpdates.size === 0) return;
         const batch = Array.from(pendingLiveEventUpdates.values());
         pendingLiveEventUpdates.clear();
@@ -360,11 +372,10 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
   updateRelativeTimes: () => {
     set((state) => ({
       events: state.events.map((evt) => {
-        const seconds = Math.floor((Date.now() - new Date(evt.timestamp).getTime()) / 1000);
         return {
           ...evt,
           relativeTime: formatEventAge(evt.timestamp),
-          isNewArrival: seconds < 6 ? evt.isNewArrival : false,
+          ...(evt.newUntil !== undefined && Date.now() >= evt.newUntil ? { newUntil: undefined } : {}),
         };
       }),
     }));

@@ -27,17 +27,18 @@ export const EventChart: React.FC<EventChartProps> = ({ event }) => {
   const refSide = event.referenceType ?? 'UNVERIFIED';
 
   const formatPrice = (price: number): string => {
+    const trimTrailingZeros = (value: string) => value.replace(/0+$/, '').replace(/\.$/, '');
     if (price >= 1000) {
       return price.toLocaleString('en-US', {
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
       });
     } else if (price >= 1) {
-      return price.toFixed(2);
+      return trimTrailingZeros(price.toFixed(4));
     } else if (price >= 0.001) {
-      return price.toFixed(4);
+      return trimTrailingZeros(price.toFixed(6));
     } else {
-      return price.toFixed(8);
+      return trimTrailingZeros(price.toFixed(8));
     }
   };
 
@@ -45,12 +46,13 @@ export const EventChart: React.FC<EventChartProps> = ({ event }) => {
     const container = chartContainerRef.current;
     if (!container) return;
 
-    const pricePrecision =
-      event.referenceLevel < 0.01
+    const pricePrecision = event.referenceLevel < 0.001
+      ? 8
+      : event.referenceLevel < 1
         ? 6
-        : event.referenceLevel < 10
-        ? 4
-        : 2;
+        : event.referenceLevel < 1000
+          ? 4
+          : 2;
     const minMove = 1 / Math.pow(10, pricePrecision);
 
     // Initialize TradingView Lightweight Chart (PRD Section 26.5 & design.md Section 17)
