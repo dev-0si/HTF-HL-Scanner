@@ -62,9 +62,8 @@ interface ScannerStoreState {
 
 let liveFeedStarted = false;
 let livePriceSocket: WebSocket | null = null;
-let livePriceFeedStopAt = 0;
-let livePriceFeedStopTimer: number | null = null;
 let livePriceVisibilityHandler: (() => void) | null = null;
+let livePriceReconnectTimer: number | null = null;
 let livePriceSocketOpenCount = 0;
 let livePriceSocketReconnectCount = 0;
 let livePriceSocketCloseCount = 0;
@@ -100,10 +99,9 @@ function closeLivePriceSocket(): void {
 }
 
 function stopLivePriceFeed(): void {
-  livePriceFeedStopAt = 0;
-  if (livePriceFeedStopTimer !== null) {
-    window.clearTimeout(livePriceFeedStopTimer);
-    livePriceFeedStopTimer = null;
+  if (livePriceReconnectTimer !== null) {
+    window.clearTimeout(livePriceReconnectTimer);
+    livePriceReconnectTimer = null;
   }
   if (livePriceVisibilityHandler) {
     document.removeEventListener('visibilitychange', livePriceVisibilityHandler);
@@ -113,7 +111,11 @@ function stopLivePriceFeed(): void {
 }
 
 function connectLivePriceSocket(get: () => ScannerStoreState): void {
-  if (typeof window === 'undefined' || document.hidden || Date.now() >= livePriceFeedStopAt || livePriceSocket) return;
+  if (typeof window === 'undefined' || document.hidden || !livePriceVisibilityHandler || livePriceSocket) return;
+  if (livePriceReconnectTimer !== null) {
+    window.clearTimeout(livePriceReconnectTimer);
+    livePriceReconnectTimer = null;
+  }
   const socketUrl = new URL('/api/v1/ws', window.location.href);
   socketUrl.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const socket = new WebSocket(socketUrl);
@@ -145,7 +147,15 @@ function connectLivePriceSocket(get: () => ScannerStoreState): void {
   socket.addEventListener('close', (event) => {
     livePriceSocketCloseCount += 1;
     console.warn(`[PriceDiag] client_ws_close code=${event.code} reason=${event.reason} wasClean=${event.wasClean} open_count=${livePriceSocketOpenCount} reconnect_count=${livePriceSocketReconnectCount} close_count=${livePriceSocketCloseCount} at=${new Date().toISOString()}`);
-    if (livePriceSocket === socket) livePriceSocket = null;
+    if (livePriceSocket === socket) {
+      livePriceSocket = null;
+      if (livePriceVisibilityHandler && !document.hidden) {
+        livePriceReconnectTimer = window.setTimeout(() => {
+          livePriceReconnectTimer = null;
+          connectLivePriceSocket(get);
+        }, 1000);
+      }
+    }
   });
   socket.addEventListener('error', () => { console.warn(`[PriceDiag] client_ws_error url=${socket.url} readyState=${socket.readyState} at=${new Date().toISOString()}`); socket.close(); });
 }
@@ -251,10 +261,11 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
 
   startLivePriceFeed: () => {
     if (typeof window === 'undefined') return;
-    if (livePriceVisibilityHandler && Date.now() < livePriceFeedStopAt) return;
+    if (livePriceVisibilityHandler) {
+      connectLivePriceSocket(get);
+      return;
+    }
     stopLivePriceFeed();
-    livePriceFeedStopAt = Date.now() + 30 * 60 * 1000;
-    livePriceFeedStopTimer = window.setTimeout(stopLivePriceFeed, 30 * 60 * 1000);
     livePriceVisibilityHandler = () => {
       if (document.hidden) closeLivePriceSocket();
       else connectLivePriceSocket(get);

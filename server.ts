@@ -8767,8 +8767,6 @@ function onPriceTickForCrossDetection(
     logPriceDiag('price_update_reasons', 1, JSON.stringify(priceDiagReasonTotals));
     return;
   }
-  if (!startupEventReconciliationReady) return;
-
   // Update any existing active events for this instrument (even if symbol later left liquidity set)
   let matchingActiveEvents = 0;
   let missingReferenceCandle = false;
@@ -8798,6 +8796,10 @@ function onPriceTickForCrossDetection(
   else if (anyPriceValueChanged) priceDiagReasonTotals.dirty_set += 1;
   else priceDiagReasonTotals.value_unchanged += 1;
   logPriceDiag('price_update_reasons', 1, JSON.stringify(priceDiagReasonTotals));
+
+  // Existing active events can keep displaying live prices while startup reconciliation
+  // seeds any missing events. Keep new cross detection gated until reconciliation is done.
+  if (!startupEventReconciliationReady) return;
 
   // Scope: liquidity-qualified symbols (the same tracked set as 5.6)
   if (!trackedKlineSymbols.has(meta.mexcSymbol)) {
