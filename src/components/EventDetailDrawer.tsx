@@ -119,7 +119,30 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
 
   const turnoverVal = event.turnover24hUsd ?? event.volume24hUsd;
   const oiVal = event.openInterestUsd;
-  const absoluteDistance = Math.abs(event.currentPrice - event.referenceLevel);
+  const formatMetricTrend = (
+    direction: 'up' | 'down' | 'flat' | undefined,
+    deltaPct: number | undefined,
+    metric: 'open interest' | 'turnover',
+  ) => {
+    const arrow = direction === 'up' ? '▲' : direction === 'down' ? '▼' : direction === 'flat' ? '•' : '—';
+    const color = direction === 'up'
+      ? 'text-[#34D399]'
+      : direction === 'down'
+        ? 'text-[#F87171]'
+        : 'text-[#8d90a0]';
+    const percentage = deltaPct === undefined ? '-' : `${Math.abs(deltaPct).toFixed(2)}%`;
+    const change = direction === 'up'
+      ? `${metric} increased ${percentage} over the last one-minute sample`
+      : direction === 'down'
+        ? `${metric} decreased ${percentage} over the last one-minute sample`
+        : direction === 'flat'
+          ? `${metric} was unchanged over the last one-minute sample`
+          : `Waiting for a second one-minute ${metric} sample`;
+
+    return { arrow, color, percentage, change };
+  };
+  const oiTrend = formatMetricTrend(event.openInterestDirection, event.openInterestDeltaPct, 'open interest');
+  const turnoverTrend = formatMetricTrend(event.turnoverDirection, event.turnoverDeltaPct, 'turnover');
   const referenceHigh =
     refSide === 'HIGH'
       ? `$${formatPrice(event.referenceLevel)}`
@@ -188,7 +211,7 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
         </div>
 
         {/* Scrollable Content Body */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+        <div className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-4 text-xs">
           {/* ============================================================== */}
           {/* 2. PLAIN-ENGLISH SUMMARY (PRD Section 26.4 & design.md 16.4)   */}
           {/* ============================================================== */}
@@ -223,8 +246,7 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
 
           {/* ============================================================== */}
           {/* 4. COMPACT TECHNICAL METRICS (design.md Section 18)            */}
-          {/*    Fields: HTF Level, Current Price, Distance to Level,        */}
-          {/*    Open Interest, Turnover                                     */}
+          {/*    Fields: HTF Level, Current Price, Open Interest, Turnover   */}
           {/* ============================================================== */}
           <div className="rounded bg-[#08162B] border border-[#1E3A63] divide-y divide-[#1E3A63]/60">
             <div className="px-3 py-2 flex items-center justify-between">
@@ -242,33 +264,22 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
             </div>
 
             <div className="px-3 py-2 flex items-center justify-between">
-              <span className="text-[#8d90a0]">Distance to Level</span>
-              <span
-                className={`font-mono-nums font-semibold ${
-                  (event.deltaPct ?? 0) >= 0 ? 'text-[#34D399]' : 'text-[#F87171]'
-                }`}
-              >
-                {event.deltaPct === undefined ? '-'
-                  : event.deltaPct >= 0
-                  ? `+${event.deltaPct.toFixed(2)}%`
-                  : `${event.deltaPct.toFixed(2)}%`}{' '}
-                <span className="text-[#8d90a0] font-normal">
-                  (${formatPrice(absoluteDistance)})
+              <span className="text-[#8d90a0]">Open Interest</span>
+              <span className="flex items-center gap-2 font-mono-nums font-semibold text-white">
+                {formatCompactUsd(oiVal)}
+                <span className={`inline-flex items-center gap-1 text-[11px] ${oiTrend.color}`} title={oiTrend.change} aria-label={oiTrend.change}>
+                  <span aria-hidden="true">{oiTrend.arrow}</span>{' '}{oiTrend.percentage}
                 </span>
               </span>
             </div>
 
             <div className="px-3 py-2 flex items-center justify-between">
-              <span className="text-[#8d90a0]">Open Interest</span>
-              <span className="font-mono-nums font-semibold text-white">
-                {formatCompactUsd(oiVal)}
-              </span>
-            </div>
-
-            <div className="px-3 py-2 flex items-center justify-between">
               <span className="text-[#8d90a0]">Turnover</span>
-              <span className="font-mono-nums font-semibold text-white">
+              <span className="flex items-center gap-2 font-mono-nums font-semibold text-white">
                 {formatCompactUsd(turnoverVal)}
+                <span className={`inline-flex items-center gap-1 text-[11px] ${turnoverTrend.color}`} title={turnoverTrend.change} aria-label={turnoverTrend.change}>
+                  <span aria-hidden="true">{turnoverTrend.arrow}</span>{' '}{turnoverTrend.percentage}
+                </span>
               </span>
             </div>
           </div>
@@ -319,15 +330,21 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
 
                 <div className="py-1.5 flex items-center justify-between">
                   <span className="text-[#8d90a0]">Turnover</span>
-                  <span className="font-mono-nums text-white">
+                  <span className="flex items-center gap-2 font-mono-nums text-white">
                     {turnoverVal === undefined ? '-' : `$${turnoverVal.toLocaleString('en-US')}`}
+                    <span className={`inline-flex items-center gap-1 text-[11px] ${turnoverTrend.color}`} title={turnoverTrend.change} aria-label={turnoverTrend.change}>
+                      <span aria-hidden="true">{turnoverTrend.arrow}</span>{' '}{turnoverTrend.percentage}
+                    </span>
                   </span>
                 </div>
 
                 <div className="py-1.5 flex items-center justify-between">
                   <span className="text-[#8d90a0]">OI</span>
-                  <span className="font-mono-nums text-white">
+                  <span className="flex items-center gap-2 font-mono-nums text-white">
                     {oiVal === undefined ? '-' : `$${oiVal.toLocaleString('en-US')}`}
+                    <span className={`inline-flex items-center gap-1 text-[11px] ${oiTrend.color}`} title={oiTrend.change} aria-label={oiTrend.change}>
+                      <span aria-hidden="true">{oiTrend.arrow}</span>{' '}{oiTrend.percentage}
+                    </span>
                   </span>
                 </div>
 
@@ -339,22 +356,8 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
                 </div>
 
                 <div className="py-1.5 flex items-center justify-between">
-                  <span className="text-[#8d90a0]">Last Update</span>
-                  <span className="font-mono-nums text-white">
-                    {formatEventAge(event.timestamp)}
-                  </span>
-                </div>
-
-                <div className="py-1.5 flex items-center justify-between">
                   <span className="text-[#8d90a0]">Event Status</span>
                   <span className="font-mono-nums text-white">{statusText}</span>
-                </div>
-
-                <div className="py-1.5 flex items-center justify-between">
-                  <span className="text-[#8d90a0]">Cluster Membership</span>
-                  <span className="font-mono-nums text-white">
-                    {event.clusterConfluence?.[0] || 'Standalone'}
-                  </span>
                 </div>
 
                 <div className="py-1.5 flex items-center justify-between">
@@ -367,10 +370,6 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
                   <span className="font-mono-nums text-[#34D399]">HEALTHY</span>
                 </div>
 
-                <div className="py-1.5 flex items-center justify-between">
-                  <span className="text-[#8d90a0]">Recovery / Degraded State</span>
-                  <span className="font-mono-nums text-white">Nominal</span>
-                </div>
               </div>
             )}
           </div>

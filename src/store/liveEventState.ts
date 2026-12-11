@@ -1,5 +1,5 @@
 import { CANONICAL_TIMEFRAMES } from '../types/scanner.ts';
-import type { HTFEvent, Timeframe, EventType } from '../types/scanner.ts';
+import type { HTFEvent, Timeframe, EventType, OpenInterestDirection, TurnoverDirection } from '../types/scanner.ts';
 import { formatEventAge } from '../events/ageFormat.ts';
 
 export type ScannerEventMessage = {
@@ -63,6 +63,9 @@ export function mapServerEvent(value: unknown): HTFEvent | null {
     latestEventResolvedAt: typeof row.latest_event_resolved_at === 'string' ? row.latest_event_resolved_at : undefined,
     status,
     referenceLevel,
+    referenceCandleOpenTime: typeof row.reference_candle_open_time === 'string'
+      ? row.reference_candle_open_time
+      : undefined,
     referenceType,
     currentPrice,
     breachPrice: numeric(row.trigger_price),
@@ -72,7 +75,15 @@ export function mapServerEvent(value: unknown): HTFEvent | null {
     lastUpdatedAt: typeof row.last_updated_at === 'string' ? row.last_updated_at : undefined,
     volume24hUsd: turnover,
     turnover24hUsd: turnover,
+    turnoverDeltaPct: numeric(row.turnover_delta_pct),
+    ...(row.turnover_direction === 'up' || row.turnover_direction === 'down' || row.turnover_direction === 'flat'
+      ? { turnoverDirection: row.turnover_direction as TurnoverDirection }
+      : {}),
     openInterestUsd: openInterest,
+    openInterestDeltaPct: numeric(row.open_interest_delta_pct),
+    ...(row.open_interest_direction === 'up' || row.open_interest_direction === 'down' || row.open_interest_direction === 'flat'
+      ? { openInterestDirection: row.open_interest_direction as OpenInterestDirection }
+      : {}),
     provider: typeof row.source === 'string' ? row.source : undefined,
     timeframeHealth: typeof row.timeframe_health === 'string' ? row.timeframe_health : undefined,
     age,
@@ -112,14 +123,33 @@ export function reduceLiveEventUpdates(
     const distanceAbs = numeric(row.distance_abs);
     const recrossCount = numeric(row.recross_count);
     const lastUpdatedAt = typeof row.last_updated_at === 'string' ? row.last_updated_at : undefined;
+    const openInterestUsd = numeric(row.open_interest_usd);
+    const openInterestDeltaPct = numeric(row.open_interest_delta_pct);
+    const openInterestDirection = row.open_interest_direction === 'up' || row.open_interest_direction === 'down' || row.open_interest_direction === 'flat'
+      ? row.open_interest_direction as OpenInterestDirection
+      : undefined;
+    const turnover = numeric(row.turnover_24h_usd);
+    const turnoverDeltaPct = numeric(row.turnover_delta_pct);
+    const turnoverDirection = row.turnover_direction === 'up' || row.turnover_direction === 'down' || row.turnover_direction === 'flat'
+      ? row.turnover_direction as TurnoverDirection
+      : undefined;
     const lifecycleState = typeof row.lifecycle_state === 'string' ? row.lifecycle_state : null;
     return {
       ...event,
       ...(symbol !== undefined ? { symbol } : {}),
       ...(currentPrice !== undefined ? { currentPrice } : {}),
+      ...(typeof row.reference_candle_open_time === 'string'
+        ? { referenceCandleOpenTime: row.reference_candle_open_time }
+        : {}),
       ...(distancePct !== undefined ? { deltaPct: distancePct } : {}),
       ...(distanceAbs !== undefined ? { distanceAbs } : {}),
       ...(recrossCount !== undefined ? { recrossCount } : {}),
+      ...('turnover_24h_usd' in row ? { volume24hUsd: turnover, turnover24hUsd: turnover } : {}),
+      ...('turnover_delta_pct' in row ? { turnoverDeltaPct } : {}),
+      ...('turnover_direction' in row ? { turnoverDirection } : {}),
+      ...('open_interest_usd' in row ? { openInterestUsd } : {}),
+      ...('open_interest_delta_pct' in row ? { openInterestDeltaPct } : {}),
+      ...('open_interest_direction' in row ? { openInterestDirection } : {}),
       ...(lastUpdatedAt ? { lastUpdatedAt } : {}),
       ...('lifecycle_state' in row ? { lifecycleState } : {}),
       ...('candle_confirmation_pending' in row

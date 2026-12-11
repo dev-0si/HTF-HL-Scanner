@@ -1,5 +1,4 @@
 import { create } from 'zustand';
-import { formatEventAge } from '../events/ageFormat.ts';
 import {
   HTFEvent,
   ScannerFilterState,
@@ -57,7 +56,6 @@ interface ScannerStoreState {
   selectEvent: (event: HTFEvent | null) => void;
   closeDrawer: () => void;
   togglePin: (eventId: string, e?: React.MouseEvent) => void;
-  updateRelativeTimes: () => void;
 }
 
 let liveFeedStarted = false;
@@ -360,7 +358,12 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
 
   selectEvent: (event) => {
     if (event) {
-      set({ selectedEventId: event.id, isDrawerOpen: true });
+      const current = get();
+      if (current.isDrawerOpen && current.selectedEventId === event.id) {
+        set({ selectedEventId: null, isDrawerOpen: false });
+      } else {
+        set({ selectedEventId: event.id, isDrawerOpen: true });
+      }
     } else {
       set({ selectedEventId: null, isDrawerOpen: false });
     }
@@ -377,18 +380,6 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
         evt.id === eventId ? { ...evt, isPinned: !evt.isPinned } : evt
       ),
       eventOrderVersion: state.eventOrderVersion + 1,
-    }));
-  },
-
-  updateRelativeTimes: () => {
-    set((state) => ({
-      events: state.events.map((evt) => {
-        return {
-          ...evt,
-          relativeTime: formatEventAge(evt.timestamp),
-          ...(evt.newUntil !== undefined && Date.now() >= evt.newUntil ? { newUntil: undefined } : {}),
-        };
-      }),
     }));
   },
 

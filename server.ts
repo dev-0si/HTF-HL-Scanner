@@ -13,6 +13,8 @@ import {
   computeEventDistancePure,
   evaluateTickCrossPure,
 } from './src/events/eventLogic.ts';
+import { calculateMetricTrend, calculateOpenInterestTrend } from './src/services/openInterestTrend.ts';
+import { mergeBulkTickerMetrics } from './src/services/mexcTickerMetrics.ts';
 import type {
   FinalEventOutcome,
   PureCrossDetectorState,
@@ -353,7 +355,7 @@ const MEXC_CONTRACT_DEPTH_BASE_URL = 'https://contract.mexc.com/api/v1/contract/
 const MEXC_CONTRACT_KLINE_BASE_URL = 'https://contract.mexc.com/api/v1/contract/kline';
 const MEXC_FUTURES_WS_URL = 'wss://contract.mexc.com/edge';
 const CONTRACT_DISCOVERY_INTERVAL_MS = 15 * 60 * 1000;
-const LIQUIDITY_SNAPSHOT_INTERVAL_MS = 5 * 60 * 1000;
+const LIQUIDITY_SNAPSHOT_INTERVAL_MS = 60 * 1000;
 const LIQUIDITY_SNAPSHOT_RETENTION_HOURS = 24;
 const MEXC_PING_INTERVAL_MS = 20 * 1000;
 
@@ -1242,14 +1244,10 @@ async function fetchMexcBulkRestTickers(): Promise<void> {
       const meta = activeInstrumentsByMexcSymbol.get(mexcSymbol);
       if (!meta) continue;
 
-      const parsedHoldVol =
-        item.holdVol !== undefined && item.holdVol !== null ? Number(item.holdVol) : NaN;
       const existing = inMemoryTickers.get(meta.instrumentId);
 
       if (existing) {
-        if (Number.isFinite(parsedHoldVol)) {
-          existing.holdVol = parsedHoldVol;
-        }
+        inMemoryTickers.set(meta.instrumentId, mergeBulkTickerMetrics(existing, item));
       } else {
         ingestMexcTickerItem(item, now);
       }
@@ -2092,6 +2090,15 @@ async function writeLiquiditySnapshots(): Promise<void> {
         c.contractSize,
         snapshotTime
       );
+      const previousLiquiditySnapshot = latestLiquiditySnapshotsByInstrument.get(c.instrumentId);
+      const oiTrend = calculateOpenInterestTrend(
+        previousLiquiditySnapshot?.openInterestContracts,
+        c.rawHoldVol
+      );
+      const turnoverTrend = calculateMetricTrend(
+        previousLiquiditySnapshot?.turnover24hUsd,
+        c.turnover24
+      );
 
       instrumentIds.push(c.instrumentId);
       volumes.push(c.volume24);
@@ -2118,8 +2125,12 @@ async function writeLiquiditySnapshots(): Promise<void> {
 
       latestLiquiditySnapshotsByInstrument.set(c.instrumentId, {
         turnover24hUsd: c.turnover24,
+        turnoverDeltaPct: turnoverTrend.deltaPct,
+        turnoverDirection: turnoverTrend.direction,
         openInterestUsd: c.openInterestUsd,
         openInterestContracts: c.rawHoldVol,
+        openInterestDeltaPct: oiTrend.deltaPct,
+        openInterestDirection: oiTrend.direction,
         bidDepth10Usd: depthMetrics.bidDepth10Usd,
         askDepth10Usd: depthMetrics.askDepth10Usd,
         isLiquidityQualified: isQualified,
@@ -2127,6 +2138,20 @@ async function writeLiquiditySnapshots(): Promise<void> {
 
       for (const event of activeEventsById.values()) {
         if (event.instrument_id !== c.instrumentId) continue;
+        event.open_interest_usd = c.openInterestUsd === null ? null : String(c.openInterestUsd);
+        event.open_interest_contracts = c.rawHoldVol === null ? null : String(c.rawHoldVol);
+        broadcastScannerMessage('EVENT_UPDATED', {
+          event_id: event.event_id,
+          instrument_id: event.instrument_id,
+          symbol: event.symbol,
+          open_interest_usd: event.open_interest_usd,
+          open_interest_contracts: event.open_interest_contracts,
+          open_interest_delta_pct: oiTrend.deltaPct,
+          open_interest_direction: oiTrend.direction,
+          turnover_24h_usd: c.turnover24,
+          turnover_delta_pct: turnoverTrend.deltaPct,
+          turnover_direction: turnoverTrend.direction,
+        });
         const bidDepth = depthMetrics.bidDepth10Usd === null ? null : String(depthMetrics.bidDepth10Usd);
         const askDepth = depthMetrics.askDepth10Usd === null ? null : String(depthMetrics.askDepth10Usd);
         if (event.bid_depth_10_usd !== bidDepth || event.ask_depth_10_usd !== askDepth) {
@@ -2232,16 +2257,20 @@ async function writeLiquiditySnapshots(): Promise<void> {
     await pool.query(
       `
         UPDATE active_events AS ae
-        SET bid_depth_10_usd = u.bid_depth_10_usd,
+        SET open_interest_usd = u.open_interest_usd,
+            open_interest_contracts = u.open_interest_contracts,
+            bid_depth_10_usd = u.bid_depth_10_usd,
             ask_depth_10_usd = u.ask_depth_10_usd
         FROM UNNEST(
           $1::varchar(64)[],
           $2::numeric[],
-          $3::numeric[]
-        ) AS u(instrument_id, bid_depth_10_usd, ask_depth_10_usd)
+          $3::numeric[],
+          $4::numeric[],
+          $5::numeric[]
+        ) AS u(instrument_id, open_interest_usd, open_interest_contracts, bid_depth_10_usd, ask_depth_10_usd)
         WHERE ae.instrument_id = u.instrument_id
       `,
-      [instrumentIds, bidDepths, askDepths]
+      [instrumentIds, openInterests, holdVols, bidDepths, askDepths]
     );
 
     appendCollectorLog(
@@ -5709,7 +5738,7 @@ interface ConfirmedRestCandle {
 
 async function fetchMexcRestKlineRows(
   mexcSymbol: string,
-  interval: MexcKlineInterval | 'Min60',
+  interval: MexcKlineInterval | 'Min60' | 'Min15' | 'Min5' | 'Min1',
   startTSec: number,
   endTSec: number
 ): Promise<ConfirmedRestCandle[]> {
@@ -7201,8 +7230,12 @@ interface CachedReferenceCandle {
 
 interface CachedLiquiditySnapshotRow {
   turnover24hUsd: number;
+  turnoverDeltaPct: number | null;
+  turnoverDirection: 'up' | 'down' | 'flat' | null;
   openInterestUsd: number | null;
   openInterestContracts: number | null;
+  openInterestDeltaPct: number | null;
+  openInterestDirection: 'up' | 'down' | 'flat' | null;
   bidDepth10Usd: number | null;
   askDepth10Usd: number | null;
   isLiquidityQualified: boolean;
@@ -7531,8 +7564,12 @@ function stripInternalActiveEventFields(ev: InMemoryActiveEvent): Record<string,
     last_updated_at: ev.last_updated_at,
     resolved_at: ev.resolved_at,
     turnover_24h_usd: ev.turnover_24h_usd,
+    turnover_delta_pct: latestLiquiditySnapshotsByInstrument.get(ev.instrument_id)?.turnoverDeltaPct ?? null,
+    turnover_direction: latestLiquiditySnapshotsByInstrument.get(ev.instrument_id)?.turnoverDirection ?? null,
     open_interest_usd: ev.open_interest_usd,
     open_interest_contracts: ev.open_interest_contracts,
+    open_interest_delta_pct: latestLiquiditySnapshotsByInstrument.get(ev.instrument_id)?.openInterestDeltaPct ?? null,
+    open_interest_direction: latestLiquiditySnapshotsByInstrument.get(ev.instrument_id)?.openInterestDirection ?? null,
     bid_depth_10_usd: ev.bid_depth_10_usd,
     ask_depth_10_usd: ev.ask_depth_10_usd,
     is_liquidity_qualified: ev.is_liquidity_qualified,
@@ -7604,6 +7641,8 @@ async function loadLatestLiquiditySnapshotsIntoCache(): Promise<void> {
     volume_24h_contracts: string;
     open_interest_usd: string | null;
     raw_hold_vol: string | null;
+    previous_raw_hold_vol: string | null;
+    previous_turnover_24h_usd: string | null;
     bid_depth_10_usd: string | null;
     ask_depth_10_usd: string | null;
   }>(
@@ -7619,10 +7658,20 @@ async function loadLatestLiquiditySnapshotsIntoCache(): Promise<void> {
         ls.volume_24h_contracts::text AS volume_24h_contracts,
         ls.open_interest_usd::text AS open_interest_usd,
         ls.raw_hold_vol::text AS raw_hold_vol,
+         previous.raw_hold_vol::text AS previous_raw_hold_vol,
+         previous.turnover_24h_usd::text AS previous_turnover_24h_usd,
         ls.bid_depth_10_usd::text AS bid_depth_10_usd,
         ls.ask_depth_10_usd::text AS ask_depth_10_usd
       FROM liquidity_snapshots ls
       JOIN latest_run lr ON ls.snapshot_time = lr.snapshot_time
+      LEFT JOIN LATERAL (
+         SELECT prior.raw_hold_vol, prior.turnover_24h_usd
+        FROM liquidity_snapshots prior
+        WHERE prior.instrument_id = ls.instrument_id
+          AND prior.snapshot_time < ls.snapshot_time
+        ORDER BY prior.snapshot_time DESC
+        LIMIT 1
+      ) previous ON TRUE
       JOIN instruments i ON i.instrument_id = ls.instrument_id
       WHERE i.status = 'ACTIVE'
         AND i.is_public_api_available = TRUE
@@ -7644,10 +7693,22 @@ async function loadLatestLiquiditySnapshotsIntoCache(): Promise<void> {
       openInterestUsd: row.open_interest_usd !== null ? Number(row.open_interest_usd) : null,
       turnover24hUsd: Number.isFinite(turnover24hUsd) ? turnover24hUsd : null,
     });
+    const oiTrend = calculateOpenInterestTrend(
+      row.previous_raw_hold_vol !== null ? Number(row.previous_raw_hold_vol) : null,
+      row.raw_hold_vol !== null ? Number(row.raw_hold_vol) : null
+    );
+    const turnoverTrend = calculateMetricTrend(
+      row.previous_turnover_24h_usd !== null ? Number(row.previous_turnover_24h_usd) : null,
+      Number.isFinite(turnover24hUsd) ? turnover24hUsd : null
+    );
     latestLiquiditySnapshotsByInstrument.set(row.instrument_id, {
       turnover24hUsd,
+      turnoverDeltaPct: turnoverTrend.deltaPct,
+      turnoverDirection: turnoverTrend.direction,
       openInterestUsd: row.open_interest_usd !== null ? Number(row.open_interest_usd) : null,
       openInterestContracts: row.raw_hold_vol !== null ? Number(row.raw_hold_vol) : null,
+      openInterestDeltaPct: oiTrend.deltaPct,
+      openInterestDirection: oiTrend.direction,
       bidDepth10Usd,
       askDepth10Usd,
       isLiquidityQualified: isQual,
@@ -10336,7 +10397,7 @@ async function bootstrapCollector(): Promise<void> {
 
     scheduleNextDerivedCalendarBoundaryRun();
 
-    // Register 5-minute snapshot timer immediately so snapshots run reliably every 5 minutes
+    // Register 1-minute snapshot timer immediately so OI and turnover readings refresh once per minute
     if (liquiditySnapshotInterval) {
       clearInterval(liquiditySnapshotInterval);
     }
@@ -10474,16 +10535,28 @@ async function startServer() {
       const currentReferenceEvents = eventsResult.rows.filter((event: any) => eventMatchesCurrentReferenceCandle(event));
 
       res.json({
-        events: currentReferenceEvents.map((event: any) => ({
-          ...event,
-          current_price: currentPriceOverrides?.get(event.instrument_id) ?? event.current_price,
-          age: event.detected_at,
-          candle_confirmation_pending: isCandleConfirmationPending(
-            event.instrument_id,
-            event.timeframe,
-            event.forming_candle_open_time
-          ),
-        })),
+        events: currentReferenceEvents.map((event: any) => {
+          const oiSnapshot = latestLiquiditySnapshotsByInstrument.get(event.instrument_id);
+          return {
+            ...event,
+            current_price: currentPriceOverrides?.get(event.instrument_id) ?? event.current_price,
+            ...(oiSnapshot ? {
+              turnover_24h_usd: oiSnapshot.turnover24hUsd,
+              turnover_delta_pct: oiSnapshot.turnoverDeltaPct,
+              turnover_direction: oiSnapshot.turnoverDirection,
+              open_interest_usd: oiSnapshot.openInterestUsd,
+              open_interest_contracts: oiSnapshot.openInterestContracts,
+              open_interest_delta_pct: oiSnapshot.openInterestDeltaPct,
+              open_interest_direction: oiSnapshot.openInterestDirection,
+            } : {}),
+            age: event.detected_at,
+            candle_confirmation_pending: isCandleConfirmationPending(
+              event.instrument_id,
+              event.timeframe,
+              event.forming_candle_open_time
+            ),
+          };
+        }),
         clusters,
         providers: providersResult.rows,
         dataQuality: dataQualityResult.rows,
@@ -10914,7 +10987,13 @@ async function startServer() {
 
   // Historical/live candles endpoint (PRD Sections 11.1, 11.2, 17.6, 26.5, 36, 39)
   app.get('/api/v1/candles', async (req, res) => {
-    const ALLOWED_TIMEFRAMES = ['1Y', '6M', '3M', 'M', 'W', 'D', '4H'] as const;
+    const ALLOWED_TIMEFRAMES = ['1Y', '6M', '3M', 'M', 'W', 'D', '4H', '1H', '15m', '5m', '1m'] as const;
+    const CHART_ONLY_INTERVALS: Record<string, { interval: 'Min60' | 'Min15' | 'Min5' | 'Min1'; seconds: number }> = {
+      '1H': { interval: 'Min60', seconds: 60 * 60 },
+      '15m': { interval: 'Min15', seconds: 15 * 60 },
+      '5m': { interval: 'Min5', seconds: 5 * 60 },
+      '1m': { interval: 'Min1', seconds: 60 },
+    };
     const DEFAULT_LIMIT = 500;
     const MAX_LIMIT = 1000;
 
@@ -10954,6 +11033,51 @@ async function startServer() {
     }
 
     try {
+      const chartOnlyInterval = CHART_ONLY_INTERVALS[timeframe];
+      if (chartOnlyInterval) {
+        const instrumentResult = await pool.query<{ mexc_symbol: string | null; market_type: string }>(
+          `SELECT mexc_symbol, market_type FROM instruments WHERE instrument_id = $1 LIMIT 1`,
+          [instrumentId]
+        );
+        const instrument = instrumentResult.rows[0];
+        if (!instrument || instrument.market_type !== 'CRYPTO' || !instrument.mexc_symbol) {
+          res.status(404).json({ instrument_id: instrumentId, timeframe, candles: [] });
+          return;
+        }
+
+        const nowTSec = Math.floor(Date.now() / 1000);
+        const rawAnchorTime = typeof req.query.anchor_time === 'string' ? Date.parse(req.query.anchor_time) : NaN;
+        const anchorTSec = Number.isFinite(rawAnchorTime) ? Math.floor(rawAnchorTime / 1000) : null;
+        const barsBeforeAnchor = Math.floor(limit / 5);
+        const startTSec = anchorTSec !== null
+          ? Math.max(0, anchorTSec - chartOnlyInterval.seconds * barsBeforeAnchor)
+          : nowTSec - chartOnlyInterval.seconds * limit;
+        const endTSec = anchorTSec !== null
+          ? Math.max(startTSec, Math.min(nowTSec, anchorTSec + chartOnlyInterval.seconds * (limit - barsBeforeAnchor)))
+          : nowTSec;
+        const rows = await fetchMexcRestKlineRows(
+          instrument.mexc_symbol,
+          chartOnlyInterval.interval,
+          startTSec,
+          endTSec
+        );
+        res.json({
+          instrument_id: instrumentId,
+          timeframe,
+          candles: rows.map((candle) => ({
+            candle_open_time: new Date(candle.tSec * 1000).toISOString(),
+            open_price: candle.o,
+            high_price: candle.h,
+            low_price: candle.l,
+            close_price: candle.c,
+            volume_contracts: candle.q,
+            turnover_usd: candle.a,
+            is_completed: candle.tSec + chartOnlyInterval.seconds <= endTSec,
+          })),
+        });
+        return;
+      }
+
       const result = await pool.query(
         `
           SELECT

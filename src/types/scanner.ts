@@ -3,6 +3,10 @@ export type MarketCategory = 'Crypto Perps' | 'Spot Crypto' | 'Forex' | 'Indices
 export const CANONICAL_TIMEFRAMES = ['1Y', '6M', '3M', 'M', 'W', 'D', '4H'] as const;
 export type Timeframe = typeof CANONICAL_TIMEFRAMES[number];
 
+// Chart-only intervals. These do not participate in event detection or scanner filters.
+export const CHART_TIMEFRAMES = ['M', 'W', 'D', '4H', '1H', '15m', '5m', '1m'] as const;
+export type ChartTimeframe = typeof CHART_TIMEFRAMES[number];
+
 export const TIMEFRAME_LABELS: Record<Timeframe, string> = {
   '1Y': '1 Year',
   '6M': '6 Months',
@@ -11,6 +15,17 @@ export const TIMEFRAME_LABELS: Record<Timeframe, string> = {
   'W': 'Weekly',
   'D': 'Daily',
   '4H': '4 Hours',
+};
+
+export const CHART_TIMEFRAME_LABELS: Record<ChartTimeframe, string> = {
+  M: 'Monthly',
+  W: 'Weekly',
+  D: 'Daily',
+  '4H': '4 Hours',
+  '1H': '1 Hour',
+  '15m': '15 Minutes',
+  '5m': '5 Minutes',
+  '1m': '1 Minute',
 };
 
 export const CANONICAL_EVENT_TYPES = [
@@ -22,6 +37,8 @@ export const CANONICAL_EVENT_TYPES = [
 export type EventType = typeof CANONICAL_EVENT_TYPES[number];
 
 export type EventStatus = 'pending' | 'confirmed';
+export type OpenInterestDirection = 'up' | 'down' | 'flat';
+export type TurnoverDirection = 'up' | 'down' | 'flat';
 
 export interface PricePoint {
   time: string;
@@ -44,6 +61,7 @@ export interface HTFEvent {
   latestEventResolvedAt?: string;
   status: EventStatus;
   referenceLevel: number;
+  referenceCandleOpenTime?: string;
   referenceType?: 'HIGH' | 'LOW';
   currentPrice: number;
   breachPrice?: number;
@@ -55,7 +73,10 @@ export interface HTFEvent {
   timeframeHealth?: string;
   volume24hUsd?: number; // 24h Turnover in USD
   turnover24hUsd?: number; // monetary trading value
+  turnoverDirection?: TurnoverDirection;
+  turnoverDeltaPct?: number;
   openInterestUsd?: number; // monetary open interest equivalent
+  openInterestDirection?: OpenInterestDirection;
   volumeSpikeRatio?: number;
   openInterestDeltaPct?: number;
   fundingRatePct?: number;

@@ -1,6 +1,6 @@
 import React from 'react';
 import { ScannerSummaryMetrics } from '../types/scanner';
-import { Activity, Layers, Globe } from 'lucide-react';
+import { Activity, Layers, ChartCandlestick } from 'lucide-react';
 
 interface CompactSummaryProps {
   metrics: ScannerSummaryMetrics;
@@ -47,8 +47,8 @@ export const CompactSummary: React.FC<CompactSummaryProps> = ({ metrics }) => {
           {/* 3. Markets */}
           <div className="pl-3 sm:pl-6 flex items-center gap-2">
             <span className="text-[#8d90a0] flex items-center gap-1.5 font-medium">
-              <Globe className="w-3.5 h-3.5 text-[#6bd8cb]" />
-              <span>Markets</span>
+              <ChartCandlestick className="w-3.5 h-3.5 text-[#6bd8cb]" />
+              <span>Symbols</span>
             </span>
             <span className="font-mono-nums text-white font-bold text-xs sm:text-sm">
               {metrics.marketsMonitoredCount}

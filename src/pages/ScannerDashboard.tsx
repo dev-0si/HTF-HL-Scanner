@@ -26,20 +26,14 @@ export const ScannerDashboard: React.FC = () => {
   const selectEvent = useScannerStore((s) => s.selectEvent);
   const closeDrawer = useScannerStore((s) => s.closeDrawer);
   const togglePin = useScannerStore((s) => s.togglePin);
-  const updateRelativeTimes = useScannerStore((s) => s.updateRelativeTimes);
 
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [selectedClusterCounts, setSelectedClusterCounts] = useState<number[]>([2, 3, 4, 5, 6]);
   const refreshInFlightRef = useRef(false);
 
   useEffect(() => {
     void loadThresholdSettings();
   }, [loadThresholdSettings]);
-
-  // Run periodic time ticker
-  useEffect(() => {
-    const timer = setInterval(updateRelativeTimes, 3000);
-    return () => clearInterval(timer);
-  }, [updateRelativeTimes]);
 
   // Client-side filtering & sorting per PRD Section 7 & Section 22
   const eventById = useMemo(() => new Map(events.map((event) => [event.id, event])), [events]);
@@ -78,7 +72,7 @@ export const ScannerDashboard: React.FC = () => {
   // Aggregate metrics computed dynamically
   const summaryMetrics = useMemo(() => {
     return computeSummaryMetrics(events);
-  }, [events]);
+  }, [eventOrderVersion]);
 
   // The currently selected event
   const selectedEvent = useMemo(() => {
@@ -137,6 +131,8 @@ export const ScannerDashboard: React.FC = () => {
       <MainControlFilter
         filters={filters}
         onChangeFilter={updateFilter}
+        selectedClusterCounts={selectedClusterCounts}
+        onChangeClusterCounts={setSelectedClusterCounts}
       />
 
       {/* 4. Results Table with Event Detail Drawer */}
@@ -144,6 +140,7 @@ export const ScannerDashboard: React.FC = () => {
         <div className="flex-1 flex overflow-hidden">
           <ScannerTable
             events={displayedEvents}
+            selectedClusterCounts={selectedClusterCounts}
              isLoading={!isInitialDataLoaded}
             selectedEventId={isDrawerOpen ? selectedEventId : null}
             onSelectEvent={(evt) => selectEvent(evt)}

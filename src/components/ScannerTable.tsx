@@ -16,6 +16,7 @@ import {
 
 interface ScannerTableProps {
   events: HTFEvent[];
+  selectedClusterCounts: number[];
   isLoading: boolean;
   selectedEventId: string | null;
   onSelectEvent: (event: HTFEvent) => void;
@@ -93,6 +94,7 @@ const SymbolLogo: React.FC<{ symbol?: string; market: HTFEvent['market'] }> = ({
 
 export const ScannerTable: React.FC<ScannerTableProps> = ({
   events,
+  selectedClusterCounts,
   isLoading,
   selectedEventId,
   onSelectEvent,
@@ -116,7 +118,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
     if (events.length === 0) return;
     const interval = setInterval(() => {
       if (!document.hidden) setNowTimestamp(Date.now());
-    }, 1000);
+    }, 5000);
     return () => clearInterval(interval);
   }, [events.length]);
 
@@ -230,7 +232,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
           return 0;
       }
     }).map((event) => event.id);
-  }, [visibleEventIdsKey, eventOrderVersion, sortColumn, sortDirection, nowTimestamp]);
+  }, [visibleEventIdsKey, eventOrderVersion, sortColumn, sortDirection]);
   const sortedEvents = useMemo(
     () => sortedEventIds.map((id) => liveEventsById.get(id) ?? tableEventsById.get(id)).filter((event): event is HTFEvent => Boolean(event)),
     [sortedEventIds, liveEventsById, tableEventsById],
@@ -248,19 +250,21 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
     for (const [key, members] of bySymbol) {
       const distinctTimeframes = new Set(members.map((event) => event.timeframe));
       if (distinctTimeframes.size >= 2) {
-        items.push({ key: `symbol:${key}`, symbol: members[0].symbol ?? key, members, grouped: true });
+        if (selectedClusterCounts.includes(distinctTimeframes.size)) {
+          items.push({ key: `symbol:${key}`, symbol: members[0].symbol ?? key, members, grouped: true });
+        }
       } else {
         members.forEach((event) => items.push({ key: event.id, symbol: event.symbol ?? key, members: [event], grouped: false }));
       }
     }
     return items;
-  }, [sortedEvents]);
+  }, [sortedEvents, selectedClusterCounts]);
   const pageCount = Math.max(1, Math.ceil(tableItems.length / pageSize));
   const pageItems = tableItems.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [visibleEventIdsKey]);
+  }, [visibleEventIdsKey, selectedClusterCounts]);
 
   useEffect(() => {
     if (currentPage > pageCount) setCurrentPage(pageCount);
@@ -361,7 +365,29 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
           : previousPriceState.direction
       : null;
     const oiVal = evt.openInterestUsd;
+    const oiDirection = evt.openInterestDirection;
+    const oiDeltaLabel = evt.openInterestDeltaPct === undefined
+      ? ''
+      : `${Math.abs(evt.openInterestDeltaPct).toFixed(2)}%`;
+    const oiDirectionLabel = oiDirection === 'up'
+      ? `OI contracts increased${oiDeltaLabel ? ` ${oiDeltaLabel}` : ''} over the last one-minute sample`
+      : oiDirection === 'down'
+        ? `OI contracts decreased${oiDeltaLabel ? ` ${oiDeltaLabel}` : ''} over the last one-minute sample`
+        : oiDirection === 'flat'
+          ? 'OI contracts were unchanged over the last one-minute sample'
+          : 'Waiting for a second one-minute OI sample';
     const turnoverVal = evt.turnover24hUsd ?? evt.volume24hUsd;
+    const turnoverDirection = evt.turnoverDirection;
+    const turnoverDeltaLabel = evt.turnoverDeltaPct === undefined
+      ? ''
+      : `${Math.abs(evt.turnoverDeltaPct).toFixed(2)}%`;
+    const turnoverDirectionLabel = turnoverDirection === 'up'
+      ? `24-hour turnover increased${turnoverDeltaLabel ? ` ${turnoverDeltaLabel}` : ''} over the last one-minute sample`
+      : turnoverDirection === 'down'
+        ? `24-hour turnover decreased${turnoverDeltaLabel ? ` ${turnoverDeltaLabel}` : ''} over the last one-minute sample`
+        : turnoverDirection === 'flat'
+          ? '24-hour turnover was unchanged over the last one-minute sample'
+          : 'Waiting for a second one-minute turnover sample';
 
     return (
       <tr
@@ -417,12 +443,48 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
 
         {/* 6. OI: monetary Open Interest formatted with K/M/B */}
         <td hidden={!visibleColumns.has('oi')} className="py-2 px-3 font-mono-nums tabular-nums text-white">
-          {oiVal === undefined ? 'UNVERIFIED' : `$${formatCompact(oiVal)}`}
+          <div className="flex items-center gap-1.5">
+            <span>{oiVal === undefined ? 'UNVERIFIED' : `$${formatCompact(oiVal)}`}</span>
+            <span
+              title={oiDirectionLabel}
+              aria-label={oiDirectionLabel}
+              className={`text-[10px] font-semibold ${
+                oiDirection === 'up'
+                  ? 'text-[#34D399]'
+                  : oiDirection === 'down'
+                    ? 'text-[#F87171]'
+                    : oiDirection === 'flat'
+                      ? 'text-[#8d90a0]'
+                      : 'text-[#64748B]'
+              }`}
+            >
+              {oiDirection === 'up' ? '▲' : oiDirection === 'down' ? '▼' : oiDirection === 'flat' ? '•' : '—'}
+              {oiDeltaLabel ? ` ${oiDeltaLabel}` : ''}
+            </span>
+          </div>
         </td>
 
         {/* 7. Turnover: monetary trading volume formatted with K/M/B */}
         <td hidden={!visibleColumns.has('turnover')} className="py-2 px-3 font-mono-nums tabular-nums font-medium text-white">
-          {turnoverVal === undefined ? 'UNVERIFIED' : `$${formatCompact(turnoverVal)}`}
+          <div className="flex items-center gap-1.5">
+            <span>{turnoverVal === undefined ? 'UNVERIFIED' : `$${formatCompact(turnoverVal)}`}</span>
+            <span
+              title={turnoverDirectionLabel}
+              aria-label={turnoverDirectionLabel}
+              className={`text-[10px] font-semibold ${
+                turnoverDirection === 'up'
+                  ? 'text-[#34D399]'
+                  : turnoverDirection === 'down'
+                    ? 'text-[#F87171]'
+                    : turnoverDirection === 'flat'
+                      ? 'text-[#8d90a0]'
+                      : 'text-[#64748B]'
+              }`}
+            >
+              {turnoverDirection === 'up' ? '▲' : turnoverDirection === 'down' ? '▼' : turnoverDirection === 'flat' ? '•' : '—'}
+              {turnoverDeltaLabel ? ` ${turnoverDeltaLabel}` : ''}
+            </span>
+          </div>
         </td>
 
         {/* 8. Age: relative time (12s, 4m) updating every 10 to 30s */}
@@ -469,7 +531,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
       {/* ============================================================== */}
       {/* MOBILE CARDS VIEW (< md)                                       */}
       {/* ============================================================== */}
-      <div className="md:hidden flex-1 overflow-y-auto p-3 space-y-2.5 relative">
+      <div className="md:hidden flex-1 overflow-y-auto overscroll-contain p-3 space-y-2.5 relative">
         {events.length === 0 && !isLoading ? (
           <div className="py-12 text-center text-[#8d90a0]">
             <div className="flex flex-col items-center justify-center gap-3">
@@ -659,7 +721,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
             </button>
           </div>
         </div>
-        <div className="flex-1 overflow-auto relative">
+        <div className="flex-1 overflow-auto overscroll-contain relative">
         <table className="w-full border-collapse text-left text-xs whitespace-nowrap">
           {/* Frozen Sticky Header per PRD & User Requirement */}
           <thead className="sticky top-0 z-20 bg-[#08162B] border-b border-[#1E3A63] shadow-xs">
@@ -780,11 +842,11 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                   const isExpanded = expandedClusters[clusterName] ?? true;
                   const timeframeCount = new Set(members.map((member) => member.timeframe)).size;
                   const timeframeBadgeTones: Record<number, { backgroundColor: string; color: string; borderColor: string }> = {
-                    2: { backgroundColor: '#9CA3AF', color: '#111827', borderColor: '#D1D5DB' },
-                    3: { backgroundColor: '#858585', color: '#111827', borderColor: '#A3A3A3' },
-                    4: { backgroundColor: '#404040', color: '#FFFFFF', borderColor: '#5A5A5A' },
-                    5: { backgroundColor: '#222222', color: '#FFFFFF', borderColor: '#3A3A3A' },
-                    6: { backgroundColor: '#050505', color: '#FFFFFF', borderColor: '#292929' },
+                    2: { backgroundColor: '#324A5F', color: '#FFFFFF', borderColor: '#324A5F' },
+                    3: { backgroundColor: '#1B2A41', color: '#FFFFFF', borderColor: '#1B2A41' },
+                    4: { backgroundColor: '#FB6376', color: '#1F2937', borderColor: '#FB6376' },
+                    5: { backgroundColor: '#5D2A42', color: '#FFFFFF', borderColor: '#5D2A42' },
+                    6: { backgroundColor: '#000000', color: '#FFFFFF', borderColor: '#000000' },
                   };
                   const timeframeBadgeTone = timeframeBadgeTones[Math.min(timeframeCount, 6)] ?? timeframeBadgeTones[2];
                   const memberTimeframes = Array.from(

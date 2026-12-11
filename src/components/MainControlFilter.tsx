@@ -22,11 +22,15 @@ import {
 interface MainControlFilterProps {
   filters: ScannerFilterState;
   onChangeFilter: (updated: Partial<ScannerFilterState>) => void;
+  selectedClusterCounts: number[];
+  onChangeClusterCounts: (counts: number[]) => void;
 }
 
 export const MainControlFilter: React.FC<MainControlFilterProps> = ({
   filters,
   onChangeFilter,
+  selectedClusterCounts,
+  onChangeClusterCounts,
 }) => {
   const [isMoreFiltersOpen, setIsMoreFiltersOpen] = useState(false);
   const [filtersLocked, setFiltersLocked] = useState(false);
@@ -52,11 +56,6 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
     saveTimeframe(tf);
     onChangeFilter({ timeframe: tf });
   };
-
-  // Count active non-default items in More Filters to badge the trigger
-  let moreFiltersActiveCount = 0;
-  if (!filters.turnoverEnabled || filters.turnoverPreset !== '$1M+') moreFiltersActiveCount++;
-  if (!filters.oiEnabled || filters.oiPreset !== '$1M+') moreFiltersActiveCount++;
 
   return (
     <div className="w-full bg-[#08162B] border-b border-[#1E3A63] text-xs">
@@ -165,19 +164,14 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
               }
             }}
             className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium border cursor-pointer transition-colors ${
-              isMoreFiltersOpen || moreFiltersActiveCount > 0
+            isMoreFiltersOpen
                 ? 'bg-[#14335E] text-[#38BDF8] border-[#2A4B7C]'
                 : 'bg-[#0F284B] text-[#c3c6d7] border-[#1E3A63] hover:text-white'
             }`}
-            title="Toggle Turnover and OI filters"
+            title="Toggle scanner filters"
           >
             <Sliders className="w-3.5 h-3.5" />
-            <span>More Filters</span>
-            {moreFiltersActiveCount > 0 && (
-              <span className="w-4 h-4 rounded-full bg-[#2563eb] text-white text-[10px] font-bold flex items-center justify-center font-mono-nums">
-                {moreFiltersActiveCount}
-              </span>
-            )}
+            <span>Filter</span>
             {isMoreFiltersOpen ? (
               <ChevronUp className="w-3.5 h-3.5" />
             ) : (
@@ -193,8 +187,34 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
       {/* ============================================================== */}
       {isMoreFiltersOpen && (
         <div className="px-3 sm:px-4 py-3 bg-[#071324] border-t border-[#1E3A63] space-y-3 animate-in slide-in-from-top-1 duration-150">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {/* Column 2: Turnover Filter (PRD Section 7.4) */}
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+            {/* Cluster timeframe count filter */}
+            <div className="bg-[#0A1A31] border border-[#1E3A63] rounded p-2.5 flex flex-col gap-2">
+              <div className="flex items-center gap-1.5">
+                <Layers className="w-4 h-4 text-[#b4c5ff]" />
+                <span className="font-semibold text-white text-xs">Clusters</span>
+              </div>
+              <div className="grid grid-cols-2 gap-x-3 gap-y-1 border-t border-[#1E3A63]/60 pt-2">
+                {[6, 5, 4, 3, 2].map((count) => (
+                  <label key={count} className="flex items-center gap-1.5 cursor-pointer text-[11px] text-[#c3c6d7]">
+                    <input
+                      type="checkbox"
+                      disabled={filtersLocked}
+                      checked={selectedClusterCounts.includes(count)}
+                      onChange={(e) => onChangeClusterCounts(
+                        e.target.checked
+                          ? [...selectedClusterCounts, count].sort((a, b) => a - b)
+                          : selectedClusterCounts.filter((value) => value !== count)
+                      )}
+                      className="w-3.5 h-3.5 rounded accent-[#2563eb] cursor-pointer"
+                    />
+                    <span>{count} Timeframe{count === 1 ? '' : 's'}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            {/* Turnover Filter (PRD Section 7.4) */}
             <div className="bg-[#0A1A31] border border-[#1E3A63] rounded p-2.5 flex flex-col justify-between gap-2">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5">
