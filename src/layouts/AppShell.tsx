@@ -1,9 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Home,
-  BarChart2,
   Sliders,
-  Activity,
   Clock,
   Settings,
   ChevronLeft,
@@ -47,6 +46,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isToolsSubmenuOpen, setIsToolsSubmenuOpen] = useState(false);
+  const [toolsMenuPosition, setToolsMenuPosition] = useState({ left: 0, top: 0 });
   const [currentTimeUtc, setCurrentTimeUtc] = useState('');
   const [showHelpModal, setShowHelpModal] = useState(false);
 
@@ -78,6 +78,33 @@ export const AppShell: React.FC<AppShellProps> = ({
     return () => clearInterval(interval);
   }, []);
 
+  // Position the portaled tools menu beside its trigger, above all app layers.
+  useEffect(() => {
+    if (!isToolsSubmenuOpen) return;
+
+    const updatePosition = () => {
+      const button = toolsButtonRef.current;
+      if (!button) return;
+
+      const rect = button.getBoundingClientRect();
+      const menuWidth = 256;
+      const gap = 8;
+      const left = rect.right + gap + menuWidth <= window.innerWidth - 8
+        ? rect.right + gap
+        : Math.max(8, rect.left - menuWidth - gap);
+      const top = Math.max(8, Math.min(rect.top, window.innerHeight - 180));
+      setToolsMenuPosition({ left, top });
+    };
+
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+    };
+  }, [isToolsSubmenuOpen, isSidebarCollapsed]);
+
   // Close floating tools submenu on outside click or Escape
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
@@ -105,12 +132,10 @@ export const AppShell: React.FC<AppShellProps> = ({
     };
   }, []);
 
-  // Primary navigation order specified in PRD Section 20.1 & design.md Section 4.3: Home → Charts → Tools → Events
+  // Primary navigation: FX Pair Selection → Tools
   const navItems = [
-    { id: 'home', label: 'Home', icon: Home },
-    { id: 'charts', label: 'Charts', icon: BarChart2 },
-    { id: 'tools', label: 'Tools', icon: Sliders, isTools: true },
-    { id: 'events', label: 'Events', icon: Activity },
+    { id: 'home', label: 'FX Pair Selection', icon: Home },
+    { id: 'tools', label: 'Scanning Tools', icon: Sliders, isTools: true },
   ];
 
   const handleSelectNav = (id: string) => {
@@ -213,7 +238,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 </button>
               </div>
 
-              {/* Navigation Items (Home, Charts, Tools Submenu, Events) */}
+              {/* Navigation Items (FX Pair Selection, Tools Submenu) */}
               <div className="space-y-1">
                 {navItems.map((item) => {
                   const isCurrentActive =
@@ -319,7 +344,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               </button>
             </div>
 
-            {/* Primary Navigation List: Home → Charts → Tools → Events */}
+            {/* Primary Navigation List: FX Pair Selection → Tools */}
             <nav className="space-y-1">
               {navItems.map((item) => {
                 const isToolsItem = item.isTools;
@@ -368,18 +393,16 @@ export const AppShell: React.FC<AppShellProps> = ({
 
           {/* Floating Tools Submenu: PRD Section 20.2 & design.md 4.5
               Opens floating submenu immediately (even when collapsed) */}
-          {isToolsSubmenuOpen && (
+          {isToolsSubmenuOpen && createPortal(
             <div
               ref={toolsMenuRef}
-              className={`absolute top-20 z-50 w-64 bg-[#08162B] border border-[#2A4B7C] rounded-lg shadow-2xl p-2 animate-in fade-in duration-150 ${
-                isSidebarCollapsed ? 'left-16' : 'left-[235px]'
-              }`}
+              style={{ left: toolsMenuPosition.left, top: toolsMenuPosition.top }}
+              className="fixed z-[9999] hidden w-64 rounded-lg border border-[#2A4B7C] bg-[#08162B] p-2 shadow-2xl animate-in fade-in duration-150 md:block"
             >
               <div className="px-2.5 py-1.5 border-b border-[#1E3A63] flex items-center justify-between">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-[#8d90a0]">
                   Scanner Tools
                 </span>
-                <span className="text-[9px] text-[#38BDF8] font-mono-nums">3 Tools</span>
               </div>
 
               <div className="space-y-1 pt-1.5">
@@ -408,7 +431,8 @@ export const AppShell: React.FC<AppShellProps> = ({
                   );
                 })}
               </div>
-            </div>
+            </div>,
+            document.body,
           )}
 
           {/* Sidebar Footer: Help / Documentation (No Settings in sidebar per PRD 20.3) */}

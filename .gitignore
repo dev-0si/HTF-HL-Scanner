@@ -6,3 +6,7 @@ coverage/
 *.log
 .env*
 !.env.example
+dryrun.txt
+probe.txt 
+check_*.ts 
+apply.tx
