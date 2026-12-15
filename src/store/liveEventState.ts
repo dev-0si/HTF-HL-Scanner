@@ -54,6 +54,7 @@ export function mapServerEvent(value: unknown): HTFEvent | null {
     id,
     instrumentId: typeof row.instrument_id === 'string' ? row.instrument_id : undefined,
     symbol: typeof row.symbol === 'string' ? row.symbol : undefined,
+    quoteCurrency: typeof row.quote_asset === 'string' ? row.quote_asset : undefined,
     market,
     timeframe,
     eventType,

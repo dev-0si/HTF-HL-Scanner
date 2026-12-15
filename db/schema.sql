@@ -62,6 +62,12 @@ CREATE TABLE IF NOT EXISTS candles (
         CHECK (high_price >= low_price)
 );
 
+-- Persistent rolling-window and burst pacing for Tiingo FX history REST calls.
+-- The FX history collector also creates this table on demand for existing deployments.
+CREATE TABLE IF NOT EXISTS tiingo_fx_history_request_log (
+    request_started_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
 -- ============================================================================
 -- 3. active_events (PRD Sections 2.2, 4, 5, 16.2, 18.4, 18.6, 40)
 -- ============================================================================

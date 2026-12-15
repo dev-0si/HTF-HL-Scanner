@@ -42,6 +42,7 @@ interface ScannerStoreState {
   // Actions
   setEvents: (events: HTFEvent[]) => void;
   setLiveEvents: (events: unknown) => void;
+  setFxEvents: (events: unknown) => void;
   applyLiveEventMessage: (message: ScannerEventMessage) => void;
   queueLiveEventUpdate: (message: ScannerEventMessage) => void;
   setLiveClusters: (clusters: unknown) => void;
@@ -180,6 +181,10 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
   setEvents: (events) => set((state) => ({ events, eventOrderVersion: state.eventOrderVersion + 1 })),
 
   setLiveEvents: (events) => set((state) => ({ events: normalizeServerEvents(events), eventOrderVersion: state.eventOrderVersion + 1 })),
+  setFxEvents: (events) => set((state) => {
+    const fxEvents = normalizeServerEvents(events).filter((event) => event.market === 'Forex');
+    return { events: [...state.events.filter((event) => event.market !== 'Forex'), ...fxEvents], eventOrderVersion: state.eventOrderVersion + 1 };
+  }),
 
   applyLiveEventMessage: (message) => {
     const currentEvents = get().events;
@@ -209,7 +214,7 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
         if (nextEvents !== currentEvents) set({ events: nextEvents });
         liveEventFlushDurationMs += Date.now() - startedAt;
         liveEventFlushes += 1;
-      }, 250);
+      });
     }
     if (liveEventMetricsTimer === null) {
       liveEventMetricsTimer = window.setInterval(() => {
@@ -237,15 +242,19 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
     liveFeedStarted = true;
 
     const startedAt = Date.now();
-    console.info('[Scanner] state_load_start', { url: '/api/v1/scanner/state', status: 'pending', count: get().events.length });
-    void fetch('/api/v1/scanner/state')
-      .then(async (response) => {
+    console.info('[Scanner] state_load_start', { urls: ['/api/v1/scanner/state', '/api/v1/fx/scanner/state'], status: 'pending', count: get().events.length });
+    void Promise.all([fetch('/api/v1/scanner/state'), fetch('/api/v1/fx/scanner/state').catch(() => null)])
+      .then(async ([response, fxResponse]) => {
         if (!response.ok) {
           console.error('[Scanner] state_load_error', { status: response.status, count: get().events.length, durationMs: Date.now() - startedAt });
           return;
         }
         const state = (await response.json()) as { events?: unknown; clusters?: unknown };
         get().setLiveEvents(state.events);
+        if (fxResponse?.ok) {
+          const fxState = await fxResponse.json() as { events?: unknown };
+          get().setFxEvents(fxState.events);
+        }
         get().setLiveClusters(state.clusters);
         console.info('[Scanner] state_load_end', { status: response.status, count: get().events.length, durationMs: Date.now() - startedAt });
       })

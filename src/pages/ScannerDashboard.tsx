@@ -28,12 +28,24 @@ export const ScannerDashboard: React.FC = () => {
   const togglePin = useScannerStore((s) => s.togglePin);
 
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [fxHealth, setFxHealth] = useState<{ status: string; instrumentCount: number; quotedInstrumentCount: number; lastMessageAt: string | null; lastError: string | null } | null>(null);
   const [selectedClusterCounts, setSelectedClusterCounts] = useState<number[]>([2, 3, 4, 5, 6]);
   const refreshInFlightRef = useRef(false);
 
   useEffect(() => {
     void loadThresholdSettings();
   }, [loadThresholdSettings]);
+
+  useEffect(() => {
+    if (filters.market !== 'Forex') return;
+    let active = true;
+    const refresh = () => fetch('/api/v1/fx/feed-health').then((response) => response.ok ? response.json() : null)
+      .then((value) => { if (active && value) setFxHealth(value); })
+      .catch(() => { if (active) setFxHealth(null); });
+    void refresh();
+    const timer = window.setInterval(() => { void refresh(); }, 5000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [filters.market]);
 
   // Client-side filtering & sorting per PRD Section 7 & Section 22
   const eventById = useMemo(() => new Map(events.map((event) => [event.id, event])), [events]);
@@ -73,6 +85,22 @@ export const ScannerDashboard: React.FC = () => {
   const summaryMetrics = useMemo(() => {
     return computeSummaryMetrics(events);
   }, [eventOrderVersion]);
+
+  const forexEventCount = events.filter((event) => event.market === 'Forex').length;
+  const forexEmptyState = filters.market !== 'Forex' ? undefined : fxHealth?.status === 'SUBSCRIBED'
+    ? forexEventCount === 0
+      ? {
+          title: 'No active Forex events',
+          description: `Tiingo is streaming ${fxHealth.quotedInstrumentCount}/${fxHealth.instrumentCount} instruments. No current FX price has crossed a supported reference level.`,
+        }
+      : {
+          title: 'No Forex events match these filters',
+          description: `${forexEventCount} active FX event${forexEventCount === 1 ? '' : 's'} exist; adjust the timeframe, side, or search filters to see them.`,
+        }
+    : {
+        title: fxHealth ? `Forex feed ${fxHealth.status.toLowerCase()}` : 'Checking the Forex feed',
+        description: fxHealth?.lastError ?? 'FX events may be unavailable until the Tiingo feed is connected.',
+      };
 
   // The currently selected event
   const selectedEvent = useMemo(() => {
@@ -134,6 +162,13 @@ export const ScannerDashboard: React.FC = () => {
         selectedClusterCounts={selectedClusterCounts}
         onChangeClusterCounts={setSelectedClusterCounts}
       />
+      {filters.market === 'Forex' && (
+        <div className="px-4 py-1 text-[11px] text-[#8d90a0]" role="status">
+          Tiingo FX: {fxHealth?.status ?? 'UNAVAILABLE'} · {fxHealth?.quotedInstrumentCount ?? 0}/{fxHealth?.instrumentCount ?? 29} pairs quoted
+          {fxHealth?.lastMessageAt ? ` · latest message ${new Date(fxHealth.lastMessageAt).toLocaleTimeString()}` : ''}
+          {fxHealth?.lastError ? ` · ${fxHealth.lastError}` : ''}
+        </div>
+      )}
 
       {/* 4. Results Table with Event Detail Drawer */}
       <div className="flex-1 flex overflow-hidden relative">
@@ -148,6 +183,7 @@ export const ScannerDashboard: React.FC = () => {
             onResetFilters={resetFilters}
             onRefresh={handleRefresh}
             isRefreshing={isRefreshing}
+            emptyState={forexEmptyState}
           />
         </div>
 

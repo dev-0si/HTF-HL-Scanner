@@ -1,6 +1,9 @@
 import 'dotenv/config';
+import { parse as parseDotenv } from 'dotenv';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { readFileSync } from 'node:fs';
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
 import crypto from 'crypto';
 import express from 'express';
 import http from 'http';
@@ -15,6 +18,22 @@ import {
 } from './src/events/eventLogic.ts';
 import { calculateMetricTrend, calculateOpenInterestTrend } from './src/services/openInterestTrend.ts';
 import { mergeBulkTickerMetrics } from './src/services/mexcTickerMetrics.ts';
+import { bootstrapTiingoFxFeed, getTiingoFxFeedSnapshot } from './src/fx/tiingoFxFeed.ts';
+
+// dotenv/config reads from process.cwd(); also resolve the project .env beside
+// this server entry point so launches from another working directory still load
+// the local Tiingo token. A non-empty process environment value keeps priority.
+if (!process.env.TIINGO_API_TOKEN?.trim()) {
+  try {
+    const serverEnvPath = fileURLToPath(new URL('./.env', import.meta.url));
+    const serverEnv = parseDotenv(readFileSync(serverEnvPath));
+    if (serverEnv.TIINGO_API_TOKEN?.trim()) {
+      process.env.TIINGO_API_TOKEN = serverEnv.TIINGO_API_TOKEN.trim();
+    }
+  } catch {
+    // Keep optional provider credentials optional when no local .env is present.
+  }
+}
 import type {
   FinalEventOutcome,
   PureCrossDetectorState,
@@ -10470,13 +10489,14 @@ async function startServer() {
   async function sendAuthoritativeScannerState(
     res: express.Response,
     extraPayload?: Record<string, unknown>,
-    currentPriceOverrides?: Map<string, number>
+    currentPriceOverrides?: Map<string, number>,
+    marketType?: 'FOREX' | 'CRYPTO'
   ) {
     try {
       const [eventsResult, providersResult, dataQualityResult] = await Promise.all([
         pool.query(`
           SELECT
-              ae.event_id, ae.instrument_id, i.display_symbol AS symbol,
+              ae.event_id, ae.instrument_id, i.display_symbol AS symbol, i.quote_asset,
               ae.market_type, ae.timeframe, ae.reference_side,
               ae.reference_candle_open_time, ae.reference_level,
               ae.reference_high, ae.reference_low, ae.forming_candle_open_time,
@@ -10497,8 +10517,9 @@ async function startServer() {
               ORDER BY resolved_at DESC NULLS LAST, detected_at DESC LIMIT 1
             ) history ON TRUE
 
+          ${marketType ? 'WHERE ae.market_type = $1' : ''}
           ORDER BY detected_at DESC
-        `),
+        `, marketType ? [marketType] : []),
         pool.query(`
           SELECT DISTINCT ON (provider, component)
             health_id,
@@ -10591,6 +10612,14 @@ async function startServer() {
     console.info('[Scanner] state_request_start', { at: new Date(startedAt).toISOString() });
     await sendAuthoritativeScannerState(res);
     console.info('[Scanner] state_request_end', { ms: Date.now() - startedAt, status: res.statusCode });
+  });
+
+  app.get('/api/v1/fx/scanner/state', async (_req, res) => {
+    await sendAuthoritativeScannerState(res, { feedHealth: getTiingoFxFeedSnapshot() }, undefined, 'FOREX');
+  });
+
+  app.get('/api/v1/fx/feed-health', (_req, res) => {
+    res.json(getTiingoFxFeedSnapshot());
   });
 
   app.post('/api/v1/scanner/refresh', async (_req, res) => {
@@ -15659,6 +15688,7 @@ async function startServer() {
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${PORT}`);
+    bootstrapTiingoFxFeed(pool);
     void bootstrapCollector();
   });
 }

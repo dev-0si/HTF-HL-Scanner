@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { EventChart } from './EventChart';
 import { eventDisplayLabel } from '../events/eventLogic';
+import { formatFxPrice, getFxMetricPresentation } from '../fx/fxPresentation.ts';
 import { formatEventAge, formatScannerEventAge } from '../events/ageFormat.ts';
 
 interface EventDetailDrawerProps {
@@ -26,6 +27,18 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
   onClose,
 }) => {
   const [isTechDetailsOpen, setIsTechDetailsOpen] = useState(false);
+  const [fxHistory, setFxHistory] = useState<Array<{ event_type?: string; resolved_at?: string; detected_at?: string }>>([]);
+
+  useEffect(() => {
+    if (!event || event.market !== 'Forex' || !event.instrumentId) { setFxHistory([]); return; }
+    const params = new URLSearchParams({ market_type: 'FOREX', instrument_id: event.instrumentId, timeframe: event.timeframe, limit: '5' });
+    let active = true;
+    void fetch(`/api/v1/events/history?${params}`)
+      .then((response) => response.ok ? response.json() : null)
+      .then((result) => { if (active) setFxHistory(Array.isArray(result?.items) ? result.items : []); })
+      .catch(() => { if (active) setFxHistory([]); });
+    return () => { active = false; };
+  }, [event?.id, event?.market, event?.instrumentId, event?.timeframe]);
 
   const currentIndex = event ? events.findIndex((e) => e.id === event.id) : -1;
   const hasPrevious = currentIndex > 0;
@@ -113,9 +126,9 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
 
   // PRD 26.4 & design.md 16.4 exact plain-English summary wording:
   // Example: "Daily High detected near $67,530."
-  const plainEnglishSummary = `${tfFullName} ${refSideLabel} detected near $${formatPrice(
-    event.referenceLevel
-  )}.`;
+  const displayedReference = event.market === 'Forex' ? formatFxPrice(event.symbol, event.referenceLevel, event.quoteCurrency) : `$${formatPrice(event.referenceLevel)}`;
+  const displayPrice = (price: number) => event.market === 'Forex' ? formatFxPrice(event.symbol, price, event.quoteCurrency) : `$${formatPrice(price)}`;
+  const plainEnglishSummary = `${tfFullName} ${refSideLabel} detected near ${displayedReference}.`;
 
   const turnoverVal = event.turnover24hUsd ?? event.volume24hUsd;
   const oiVal = event.openInterestUsd;
@@ -145,11 +158,11 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
   const turnoverTrend = formatMetricTrend(event.turnoverDirection, event.turnoverDeltaPct, 'turnover');
   const referenceHigh =
     refSide === 'HIGH'
-      ? `$${formatPrice(event.referenceLevel)}`
+      ? displayPrice(event.referenceLevel)
       : '—';
   const referenceLow =
     refSide === 'LOW'
-      ? `$${formatPrice(event.referenceLevel)}`
+      ? displayPrice(event.referenceLevel)
       : '—';
 
   const statusText = eventDisplayLabel(
@@ -243,6 +256,17 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
           {/* 3. CHART AREA (PRD Section 26.5 & design.md Section 17)        */}
           {/* ============================================================== */}
           <EventChart event={event} />
+          {event.market === 'Forex' && (
+            <section className="rounded bg-[#08162B] border border-[#1E3A63] p-3 space-y-2">
+              <h3 className="text-white font-semibold">Recent FX history</h3>
+              {fxHistory.length === 0 ? <p className="text-[#8d90a0]">No resolved FX events for this pair and timeframe.</p> : fxHistory.map((item, index) => (
+                <div key={`${item.resolved_at ?? item.detected_at ?? index}-${index}`} className="flex justify-between gap-3 text-[#d4e4fa]">
+                  <span>{item.event_type ?? 'Resolved event'}</span>
+                  <span className="text-[#8d90a0]">{item.resolved_at ? new Date(item.resolved_at).toLocaleString() : 'Pending resolution'}</span>
+                </div>
+              ))}
+            </section>
+          )}
 
           {/* ============================================================== */}
           {/* 4. COMPACT TECHNICAL METRICS (design.md Section 18)            */}
@@ -252,21 +276,21 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
             <div className="px-3 py-2 flex items-center justify-between">
               <span className="text-[#8d90a0]">HTF Level</span>
               <span className="font-mono-nums font-semibold text-white">
-                ${formatPrice(event.referenceLevel)} ({refSide})
+                {displayPrice(event.referenceLevel)} ({refSide})
               </span>
             </div>
 
             <div className="px-3 py-2 flex items-center justify-between">
               <span className="text-[#8d90a0]">Current Price</span>
               <span className="font-mono-nums font-semibold text-white">
-                ${formatPrice(event.currentPrice)}
+                {displayPrice(event.currentPrice)}
               </span>
             </div>
 
             <div className="px-3 py-2 flex items-center justify-between">
               <span className="text-[#8d90a0]">Open Interest</span>
               <span className="flex items-center gap-2 font-mono-nums font-semibold text-white">
-                {formatCompactUsd(oiVal)}
+                {event.market === 'Forex' ? getFxMetricPresentation(event).openInterest : formatCompactUsd(oiVal)}
                 <span className={`inline-flex items-center gap-1 text-[11px] ${oiTrend.color}`} title={oiTrend.change} aria-label={oiTrend.change}>
                   <span aria-hidden="true">{oiTrend.arrow}</span>{' '}{oiTrend.percentage}
                 </span>
@@ -276,7 +300,7 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
             <div className="px-3 py-2 flex items-center justify-between">
               <span className="text-[#8d90a0]">Turnover</span>
               <span className="flex items-center gap-2 font-mono-nums font-semibold text-white">
-                {formatCompactUsd(turnoverVal)}
+                {event.market === 'Forex' ? getFxMetricPresentation(event).turnover : formatCompactUsd(turnoverVal)}
                 <span className={`inline-flex items-center gap-1 text-[11px] ${turnoverTrend.color}`} title={turnoverTrend.change} aria-label={turnoverTrend.change}>
                   <span aria-hidden="true">{turnoverTrend.arrow}</span>{' '}{turnoverTrend.percentage}
                 </span>
@@ -307,14 +331,14 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
                 <div className="py-1.5 flex items-center justify-between">
                   <span className="text-[#8d90a0]">Trigger Price</span>
                   <span className="font-mono-nums text-white">
-                    {event.breachPrice === undefined ? '-' : `$${formatPrice(event.breachPrice)}`}
+                    {event.breachPrice === undefined ? '-' : displayPrice(event.breachPrice)}
                   </span>
                 </div>
 
                 <div className="py-1.5 flex items-center justify-between">
                   <span className="text-[#8d90a0]">Current Price</span>
                   <span className="font-mono-nums text-white">
-                    ${formatPrice(event.currentPrice)}
+                    {displayPrice(event.currentPrice)}
                   </span>
                 </div>
 
@@ -331,7 +355,7 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
                 <div className="py-1.5 flex items-center justify-between">
                   <span className="text-[#8d90a0]">Turnover</span>
                   <span className="flex items-center gap-2 font-mono-nums text-white">
-                    {turnoverVal === undefined ? '-' : `$${turnoverVal.toLocaleString('en-US')}`}
+                    {event.market === 'Forex' ? getFxMetricPresentation(event).turnover : turnoverVal === undefined ? '-' : `$${turnoverVal.toLocaleString('en-US')}`}
                     <span className={`inline-flex items-center gap-1 text-[11px] ${turnoverTrend.color}`} title={turnoverTrend.change} aria-label={turnoverTrend.change}>
                       <span aria-hidden="true">{turnoverTrend.arrow}</span>{' '}{turnoverTrend.percentage}
                     </span>
@@ -341,7 +365,7 @@ export const EventDetailDrawer: React.FC<EventDetailDrawerProps> = ({
                 <div className="py-1.5 flex items-center justify-between">
                   <span className="text-[#8d90a0]">OI</span>
                   <span className="flex items-center gap-2 font-mono-nums text-white">
-                    {oiVal === undefined ? '-' : `$${oiVal.toLocaleString('en-US')}`}
+                    {event.market === 'Forex' ? getFxMetricPresentation(event).openInterest : oiVal === undefined ? '-' : `$${oiVal.toLocaleString('en-US')}`}
                     <span className={`inline-flex items-center gap-1 text-[11px] ${oiTrend.color}`} title={oiTrend.change} aria-label={oiTrend.change}>
                       <span aria-hidden="true">{oiTrend.arrow}</span>{' '}{oiTrend.percentage}
                     </span>

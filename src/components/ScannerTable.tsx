@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { CANONICAL_TIMEFRAMES, HTFEvent, SortColumn } from '../types/scanner';
 import { useScannerStore } from '../store/useScannerStore';
 import { eventDisplayLabel } from '../events/eventLogic';
+import { formatFxPrice, getFxMetricPresentation } from '../fx/fxPresentation.ts';
 import { formatScannerEventAge, getScannerAgeAnchorMs } from '../events/ageFormat.ts';
 import {
   ChevronRight,
@@ -24,6 +25,7 @@ interface ScannerTableProps {
   onResetFilters: () => void;
   onRefresh: () => void;
   isRefreshing: boolean;
+  emptyState?: { title: string; description: string };
 }
 
 type TableColumnKey = 'symbol' | 'event' | 'timeframe' | 'price' | 'oi' | 'turnover' | 'age' | 'status';
@@ -101,6 +103,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
   onResetFilters,
   onRefresh,
   isRefreshing,
+  emptyState,
 }) => {
   // Sorting state from Zustand store: Ascending -> Descending -> Scanner relevance per PRD 24.1
   const sortColumn = useScannerStore((s) => s.sortColumn);
@@ -332,9 +335,9 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
     const sideColor = referenceSide === 'HIGH' ? 'text-[#34D399]' : 'text-[#F87171]';
     return (
       <div className="flex flex-col">
-        <span className={`font-mono-nums font-semibold ${priceColor}`}>${formatPrice(evt.currentPrice)}</span>
+        <span className={`font-mono-nums font-semibold ${priceColor}`}>{evt.market === 'Forex' ? formatFxPrice(evt.symbol, evt.currentPrice, evt.quoteCurrency) : `$${formatPrice(evt.currentPrice)}`}</span>
         <span className="text-[10px] text-[#8d90a0] font-mono-nums">
-          lvl ${formatPrice(evt.referenceLevel)}{' '}
+          lvl {evt.market === 'Forex' ? formatFxPrice(evt.symbol, evt.referenceLevel, evt.quoteCurrency) : `$${formatPrice(evt.referenceLevel)}`}{' '}
           <span className={`font-semibold ${sideColor}`}>({referenceSide})</span>
         </span>
       </div>
@@ -444,7 +447,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
         {/* 6. OI: monetary Open Interest formatted with K/M/B */}
         <td hidden={!visibleColumns.has('oi')} className="py-2 px-3 font-mono-nums tabular-nums text-white">
           <div className="flex items-center gap-1.5">
-            <span>{oiVal === undefined ? 'UNVERIFIED' : `$${formatCompact(oiVal)}`}</span>
+            <span>{evt.market === 'Forex' ? getFxMetricPresentation(evt).openInterest : oiVal === undefined ? 'UNVERIFIED' : `$${formatCompact(oiVal)}`}</span>
             <span
               title={oiDirectionLabel}
               aria-label={oiDirectionLabel}
@@ -467,7 +470,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
         {/* 7. Turnover: monetary trading volume formatted with K/M/B */}
         <td hidden={!visibleColumns.has('turnover')} className="py-2 px-3 font-mono-nums tabular-nums font-medium text-white">
           <div className="flex items-center gap-1.5">
-            <span>{turnoverVal === undefined ? 'UNVERIFIED' : `$${formatCompact(turnoverVal)}`}</span>
+            <span>{evt.market === 'Forex' ? getFxMetricPresentation(evt).turnover : turnoverVal === undefined ? 'UNVERIFIED' : `$${formatCompact(turnoverVal)}`}</span>
             <span
               title={turnoverDirectionLabel}
               aria-label={turnoverDirectionLabel}
@@ -539,8 +542,11 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                 ✕
               </div>
               <div className="text-sm font-semibold text-white">
-                No matching HTF events found
+                {emptyState?.title ?? 'No matching HTF events found'}
               </div>
+              {emptyState?.description && (
+                <p className="max-w-lg text-xs leading-relaxed text-[#8d90a0]">{emptyState.description}</p>
+              )}
               <button
                 onClick={onResetFilters}
                 className="mt-2 px-3 py-2 rounded bg-[#14335E] text-xs text-[#38BDF8] border border-[#2A4B7C] flex items-center gap-1.5 font-medium min-h-[44px]"
@@ -628,7 +634,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                   <div>
                     <span className="text-[#8d90a0] block text-[10px]">Turnover / OI</span>
                     <span className="font-mono-nums text-[#d4e4fa]">
-                      {turnoverVal === undefined ? 'UNVERIFIED' : `$${formatCompact(turnoverVal)}`} / {oiVal === undefined ? 'UNVERIFIED' : `$${formatCompact(oiVal)}`}
+                      {evt.market === 'Forex' ? 'N/A / N/A' : `${turnoverVal === undefined ? 'UNVERIFIED' : `$${formatCompact(turnoverVal)}`} / ${oiVal === undefined ? 'UNVERIFIED' : `$${formatCompact(oiVal)}`}`}
                     </span>
                   </div>
 
@@ -822,8 +828,11 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                       ✕
                     </div>
                     <div className="text-sm font-medium text-[#d4e4fa]">
-                      No higher timeframe events match the current filter criteria
+                      {emptyState?.title ?? 'No higher timeframe events match the current filter criteria'}
                     </div>
+                    {emptyState?.description && (
+                      <p className="max-w-xl whitespace-normal text-xs leading-relaxed text-[#8d90a0]">{emptyState.description}</p>
+                    )}
                     <button
                       onClick={onResetFilters}
                       className="mt-2 px-3 py-1.5 rounded bg-[#14335E] hover:bg-[#183D6F] text-xs text-[#38BDF8] border border-[#2A4B7C] cursor-pointer flex items-center gap-1.5 font-medium"

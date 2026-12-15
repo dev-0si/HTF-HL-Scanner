@@ -6,6 +6,7 @@ import {
   CANONICAL_TIMEFRAMES,
   PRESET_THRESHOLD_VALUES,
 } from '../types/scanner';
+import { passesFxMetricFilters } from '../fx/fxPresentation.ts';
 
 const TIMEFRAME_STORAGE_KEY = 'htf_scanner_timeframe';
 
@@ -145,7 +146,9 @@ export function filterAndSortEvents(
         : (PRESET_THRESHOLD_VALUES[filters.oiPreset] ?? filters.oiThreshold);
     const oiPass = !filters.oiEnabled || (eventOi !== undefined && eventOi >= userOiTarget);
 
-    const isQualified = turnoverPass && oiPass;
+    const isQualified = evt.market === 'Forex'
+      ? passesFxMetricFilters(evt, filters)
+      : turnoverPass && oiPass;
 
     if (!isQualified) {
       return false;
