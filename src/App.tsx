@@ -57,7 +57,11 @@ function FXPairSelection({
         aria-labelledby={`fx-tab-${activeSection}`}
         className="min-h-0 flex-1 rounded-lg border border-[#1E3A63] bg-[#08162B]/50"
         aria-label={`${activeTab.label} panel`}
-      />
+      >
+        <div className="flex h-full items-center justify-center p-6 text-sm text-[#8d90a0]">
+          {activeTab.label} is parked for later.
+        </div>
+      </div>
     </section>
   );
 }

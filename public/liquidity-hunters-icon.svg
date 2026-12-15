@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
+  <title>Liquidity Hunters</title>
+  <rect x="0" y="0" width="240" height="240" rx="42" fill="#0B1F3A"/>
+  <path d="M120 120V62a58 58 0 0 1 58 58z" fill="#D4AF37" opacity="0.85"/>
+  <circle cx="120" cy="120" r="38" fill="none" stroke="#D4AF37" stroke-width="3"/>
+  <circle cx="120" cy="120" r="58" fill="none" stroke="#D4AF37" stroke-width="3" opacity="0.85"/>
+  <path d="M120 97.5V45m0 97.5V195M97.5 120H45m97.5 0H195" fill="none" stroke="#F5E9C8" stroke-width="5" stroke-linecap="butt"/>
+  <circle cx="120" cy="120" r="8" fill="#F5E9C8"/>
+</svg>

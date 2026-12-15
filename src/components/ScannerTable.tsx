@@ -51,11 +51,46 @@ const TIMEFRAME_DISPLAY_MAP: Record<string, string> = {
   '4H': '4H',
 };
 
-const fiatCodes = new Set(['USD', 'EUR', 'GBP', 'JPY', 'CNY', 'RUB']);
+const fiatCodes = new Set(['USD', 'EUR', 'GBP', 'JPY', 'AUD', 'NZD', 'CAD', 'CHF']);
+
+const CurrencyLogo: React.FC<{ code: string }> = ({ code }) => {
+  return (
+    <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-full border border-[#334155] bg-[#17253A]">
+      <svg viewBox="0 0 30 30" aria-hidden="true" className="h-full w-full">
+        {code === 'USD' && <>
+          <rect width="30" height="30" fill="#fff" />
+          {[3, 7, 11, 15, 19, 23, 27].map((y) => <rect key={y} y={y} width="30" height="2" fill="#B22234" />)}
+          <rect width="14" height="15" fill="#3C3B6E" />
+          <g fill="#fff">{[3, 7, 11].map((y) => [3, 7, 11].map((x) => <circle key={`${x}-${y}`} cx={x} cy={y} r=".7" />))}</g>
+        </>}
+        {code === 'EUR' && <>
+          <rect width="30" height="30" fill="#003399" />
+          {Array.from({ length: 12 }, (_, i) => <circle key={i} cx={15 + Math.cos(i * Math.PI / 6) * 7} cy={15 + Math.sin(i * Math.PI / 6) * 7} r="1" fill="#FFCC00" />)}
+        </>}
+        {code === 'GBP' && <>
+          <rect width="30" height="30" fill="#012169" />
+          <path d="M0 0 30 30M30 0 0 30" stroke="#fff" strokeWidth="6" />
+          <path d="M0 0 30 30M30 0 0 30" stroke="#C8102E" strokeWidth="2" />
+          <path d="M15 0v30M0 15h30" stroke="#fff" strokeWidth="9" /><path d="M15 0v30M0 15h30" stroke="#C8102E" strokeWidth="4" />
+        </>}
+        {code === 'JPY' && <><rect width="30" height="30" fill="#fff" /><circle cx="15" cy="15" r="7" fill="#BC002D" /></>}
+        {(code === 'AUD' || code === 'NZD') && <>
+          <rect width="30" height="30" fill={code === 'AUD' ? '#00008B' : '#00247D'} />
+          <path d="M0 0 14 14M14 0 0 14" stroke="#fff" strokeWidth="3" /><path d="M0 0 14 14M14 0 0 14" stroke="#C8102E" strokeWidth="1" />
+          <path d="M7 0v14M0 7h14" stroke="#fff" strokeWidth="4" /><path d="M7 0v14M0 7h14" stroke="#C8102E" strokeWidth="2" />
+          {code === 'NZD' ? <g fill="#C8102E" stroke="#fff" strokeWidth=".7"><path d="m22 6 1 2 2-.3-1.4 1.5.8 2-1.8-1-1.7 1 .4-2-1.5-1.4 2 .1z"/><path d="m24 16 1 2 2-.3-1.4 1.5.8 2-1.8-1-1.7 1 .4-2-1.5-1.4 2 .1z"/></g> : <g fill="#fff"><circle cx="21" cy="7" r="1"/><circle cx="25" cy="15" r="1"/><circle cx="19" cy="22" r="1"/><circle cx="26" cy="25" r=".8"/></g>}
+        </>}
+        {code === 'CAD' && <><rect width="30" height="30" fill="#fff" /><path d="M0 0h7v30H0zm23 0h7v30h-7z" fill="#D80621" /><path d="m15 6 2 4 3-1-1 4 3 2-4 2 1 6-4-2-4 2 1-6-4-2 3-2-1-4 3 1z" fill="#D80621" /></>}
+        {code === 'CHF' && <><rect width="30" height="30" fill="#D52B1E" /><path d="M12 5h6v7h7v6h-7v7h-6v-7H5v-6h7z" fill="#fff" /></>}
+      </svg>
+    </span>
+  );
+};
 
 const SymbolLogo: React.FC<{ symbol?: string; market: HTFEvent['market'] }> = ({ symbol, market }) => {
-  const normalizedSymbol = (symbol ?? '').toUpperCase().replace(/[_-]/g, '');
-  const fiatPair = normalizedSymbol.match(/^(USD|EUR|GBP|JPY|CNY|RUB)(USD|EUR|GBP|JPY|CNY|RUB)$/);
+  const normalizedSymbol = (symbol ?? '').toUpperCase().replace(/^FOREX:/, '').replace(/[^A-Z]/g, '');
+  const fiatCurrencyPattern = Array.from(fiatCodes).join('|');
+  const fiatPair = normalizedSymbol.match(new RegExp(`^(${fiatCurrencyPattern})(${fiatCurrencyPattern})$`));
   const assetCode = market === 'Forex'
     ? (fiatPair && fiatCodes.has(fiatPair[1]) ? fiatPair[1] : null)
     : market === 'Crypto Perps'
@@ -70,6 +105,15 @@ const SymbolLogo: React.FC<{ symbol?: string; market: HTFEvent['market'] }> = ({
   useEffect(() => {
     setImageFailed(false);
   }, [symbol, market]);
+
+  if (market === 'Forex' && fiatPair) {
+    return (
+      <span role="img" aria-label={`${fiatPair[1]} / ${fiatPair[2]} flags`} className="inline-flex h-7 w-7 shrink-0 items-center">
+        <span className="-mr-2 z-10"><CurrencyLogo code={fiatPair[1]} /></span>
+        <span><CurrencyLogo code={fiatPair[2]} /></span>
+      </span>
+    );
+  }
 
   return (
     <span
@@ -109,6 +153,8 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
   const sortColumn = useScannerStore((s) => s.sortColumn);
   const sortDirection = useScannerStore((s) => s.sortDirection);
   const cycleSort = useScannerStore((s) => s.cycleSort);
+  const selectedMarket = useScannerStore((s) => s.filters.market);
+  const updateFilter = useScannerStore((s) => s.updateFilter);
   const eventOrderVersion = useScannerStore((s) => s.eventOrderVersion);
   const liveStoreEvents = useScannerStore((s) => s.events);
   const liveEventsById = useMemo(() => new Map(liveStoreEvents.map((event) => [event.id, event])), [liveStoreEvents]);
@@ -182,6 +228,31 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
     if (val >= 1e6) return `${(val / 1e6).toFixed(1)}M`;
     if (val >= 1e3) return `${(val / 1e3).toFixed(0)}K`;
     return val.toString();
+  };
+
+  const renderMarketButton = (event: HTFEvent) => {
+    const marketFilter = event.market === 'Forex' ? 'Forex' : 'Crypto';
+    const label = marketFilter === 'Forex' ? 'Forex' : 'Crypto';
+    const isSelected = selectedMarket === marketFilter;
+    const colorClasses = marketFilter === 'Forex'
+      ? 'border-[#7A5A00] bg-[#B8860B] text-black hover:bg-[#A37400]'
+      : 'border-[#6D28D9] bg-[#4C1D95] text-[#F3E8FF] hover:bg-[#5B21B6]';
+
+    return (
+      <button
+        type="button"
+        aria-label={`Filter table to ${label} events`}
+        aria-pressed={isSelected}
+        title={`Filter table to ${label} events`}
+        onClick={(clickEvent) => {
+          clickEvent.stopPropagation();
+          updateFilter({ market: marketFilter });
+        }}
+        className={`inline-flex h-4 w-11 min-h-0 items-center justify-center rounded-full border px-1 text-center text-[9px] font-bold leading-none shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${colorClasses} ${isSelected ? 'ring-1 ring-white/60' : ''}`}
+      >
+        {label}
+      </button>
+    );
   };
 
   // Sorted events based on 3-state sort cycle
@@ -303,11 +374,14 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
   const renderEventCell = (evt: HTFEvent) => {
     const isCrossed = evt.lifecycleState === 'LIVE_AWAITING_CLOSE';
     const outcome = evt.latestEventOutcome ?? evt.eventType;
-    const display = eventDisplayLabel(evt.referenceType, evt.lifecycleState, outcome);
-    const displayText = evt.candleConfirmationPending ? `${display} · Pending close` : display;
+    const display = evt.market === 'Forex' && isCrossed
+      ? evt.referenceType === 'HIGH' ? 'High Crossed' : 'Low Crossed'
+      : eventDisplayLabel(evt.referenceType, evt.lifecycleState, outcome);
+    const showPendingClose = evt.market !== 'Forex' && evt.candleConfirmationPending;
+    const displayText = showPendingClose ? `${display} · Pending close` : display;
     const isHighEvent = display.startsWith('High');
     const isLowEvent = display.startsWith('Low');
-    const colorClasses = evt.candleConfirmationPending
+    const colorClasses = showPendingClose
       ? 'bg-[#78350F]/50 text-[#FCD34D] border-[#D97706]/60'
       : isHighEvent
       ? 'bg-[#064E3B]/70 text-[#6EE7B7] border-[#059669]/60'
@@ -321,7 +395,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
         {isHighEvent && <ArrowUp className="w-4 h-4 shrink-0 text-[#34D399]" strokeWidth={3.5} aria-hidden="true" />}
         {isLowEvent && <ArrowDown className="w-4 h-4 shrink-0 text-[#F87171]" strokeWidth={3.5} aria-hidden="true" />}
         <span
-          title={evt.candleConfirmationPending ? 'Waiting for verified exchange candle data before resolving this event.' : undefined}
+          title={showPendingClose ? 'Waiting for verified exchange candle data before resolving this event.' : undefined}
           className={`inline-flex items-center px-2 py-1 rounded-md text-xs font-semibold border ${colorClasses}`}
         >
           {displayText}
@@ -424,9 +498,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                   </span>
                 )}
               </div>
-              <span className="text-[10px] text-[#8d90a0] leading-tight">
-                [{evt.market === 'Crypto Perps' ? 'Crypto' : evt.market}]
-              </span>
+              {renderMarketButton(evt)}
             </div>
           </div>
         </td>
@@ -579,9 +651,7 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                     <span className="w-6 text-right font-mono-nums text-[10px] text-[#8d90a0] tabular-nums">{index + 1}</span>
                     <SymbolLogo key={`${evt.market}:${evt.symbol}`} symbol={evt.symbol} market={evt.market} />
                     <span className="font-bold text-white text-sm">{evt.symbol}</span>
-                    <span className="text-[10px] text-[#8d90a0]">
-                      [{evt.market === 'Crypto Perps' ? 'Crypto' : evt.market}]
-                    </span>
+                    {renderMarketButton(evt)}
                     {showNewBadge && (
                       <span className="px-1 py-0.5 rounded text-[9px] font-bold bg-[#38BDF8]/20 text-[#38BDF8] border border-[#38BDF8]/40">
                         NEW
@@ -649,10 +719,10 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
             );
           })
         )}
-        {isLoading && (
-          <div aria-hidden="true" className="pointer-events-none absolute inset-x-3 top-3 z-10 space-y-2.5">
+        {isLoading && events.length === 0 && (
+          <div aria-hidden="true" className="pointer-events-none absolute inset-x-3 top-3 z-10 animate-pulse space-y-2.5">
             {Array.from({ length: 8 }, (_, row) => (
-              <div key={`mobile-skeleton-${row}`} className="h-[138px] animate-pulse rounded-lg border border-[#1E3A63] bg-[#0F284B]/95 p-3">
+              <div key={`mobile-skeleton-${row}`} className="h-[138px] rounded-lg border border-[#1E3A63] bg-[#0F284B]/95 p-3">
                 <div className="mb-4 flex items-center justify-between gap-3">
                   <span className="h-4 w-28 rounded bg-[#1E3A63]" />
                   <span className="h-4 w-16 rounded bg-[#1E3A63]" />
@@ -938,10 +1008,10 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
             )}
           </tbody>
         </table>
-        {isLoading && (
-          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-[38px] z-10">
+        {isLoading && events.length === 0 && (
+          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-[38px] z-10 animate-pulse">
             {Array.from({ length: 8 }, (_, row) => (
-              <div key={`table-skeleton-${row}`} className="grid h-10 animate-pulse grid-cols-[2.5rem_minmax(7rem,1.4fr)_minmax(7rem,1fr)_minmax(4rem,0.6fr)_repeat(2,minmax(5rem,1fr))_minmax(6rem,1.1fr)_minmax(5rem,0.9fr)_minmax(5rem,0.8fr)] items-center border-b border-[#1E3A63]/50 px-2">
+              <div key={`table-skeleton-${row}`} className="grid h-10 grid-cols-[2.5rem_minmax(7rem,1.4fr)_minmax(7rem,1fr)_minmax(4rem,0.6fr)_repeat(2,minmax(5rem,1fr))_minmax(6rem,1.1fr)_minmax(5rem,0.9fr)_minmax(5rem,0.8fr)] items-center border-b border-[#1E3A63]/50 px-2">
                 {Array.from({ length: 9 }, (_, column) => (
                   <span key={`table-skeleton-${row}-${column}`} className={`mx-2 h-3 rounded bg-[#1E3A63] ${column === 0 ? 'w-4' : column === 1 ? 'w-4/5' : column === 2 ? 'w-3/4' : 'w-2/3'}`} />
                 ))}

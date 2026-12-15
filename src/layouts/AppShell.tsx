@@ -178,11 +178,13 @@ export const AppShell: React.FC<AppShellProps> = ({
           </button>
 
           {/* Compact Logo Mark */}
-          <div className="flex items-center gap-2.5">
-            <div className="w-7 h-7 rounded bg-[#14335E] border border-[#2A4B7C] flex items-center justify-center font-bold text-white text-xs shadow-xs">
-              <span className="text-[#38BDF8]">HTF</span>
-            </div>
-            <div className="flex flex-col">
+          <div className="flex items-center gap-3">
+            <img
+              src="/liquidity-hunters-icon.svg"
+              alt="Liquidity Hunters"
+              className="h-10 w-10 rounded shadow-xs"
+            />
+            <div className="flex flex-col justify-center">
               <h1 className="font-display font-bold text-sm sm:text-base text-white tracking-tight leading-tight">
                 {pageTitle}
               </h1>
@@ -227,7 +229,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             <div className="space-y-4">
               <div className="flex items-center justify-between pb-3 border-b border-[#1E3A63]">
                 <div className="flex items-center gap-2 font-display font-bold text-white text-base">
-                  <span className="w-2.5 h-2.5 rounded-xs bg-[#38BDF8]" />
+                  <img src="/liquidity-hunters-icon.svg" alt="" className="h-6 w-6 rounded" />
                   HTF High/Low Scanner
                 </div>
                 <button
@@ -322,7 +324,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* ================================================================ */}
       <div className="flex flex-1 overflow-hidden relative">
         <aside
-          className={`hidden md:flex shrink-0 bg-[#08162B] border-r border-[#1E3A63] flex-col justify-between transition-all duration-200 z-20 relative select-none ${
+          className={`hidden md:flex shrink-0 bg-[#08162B] border-r border-[#1E3A63] flex-col justify-between z-20 relative select-none ${
             isSidebarCollapsed ? 'w-14' : 'w-[230px]'
           }`}
         >

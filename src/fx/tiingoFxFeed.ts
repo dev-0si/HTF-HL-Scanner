@@ -254,6 +254,7 @@ export function connectTiingoFxFeed(token: string): void {
 
   fxFeedStatus = 'CONNECTING';
   fxLastError = null;
+  let socketError: string | null = null;
   const socket = new WebSocket(TIINGO_FX_WS_URL, { handshakeTimeout: 15_000 });
   fxSocket = socket;
 
@@ -290,14 +291,23 @@ export function connectTiingoFxFeed(token: string): void {
   socket.on('error', (error) => {
     if (fxSocket !== socket) return;
     fxFeedStatus = 'DEGRADED';
-    fxLastError = error.message;
+    socketError = error.message;
+    fxLastError = `Tiingo WebSocket error: ${error.message}`;
+    console.warn(`[TiingoFX] WebSocket error: ${error.message}`);
   });
 
-  socket.on('close', (code) => {
+  socket.on('close', (code, reason) => {
     if (fxSocket !== socket) return;
     fxSocket = null;
     if (!fxFeedStarted) return;
-    fxLastError = `Tiingo WebSocket closed (${code})`;
+    const closeReason = reason.toString('utf8').trim();
+    const closeDetail = closeReason ? `: ${closeReason}` : '';
+    // Keep the preceding socket error, which is usually more useful than the
+    // generic abnormal-close code emitted immediately afterward.
+    fxLastError = socketError
+      ? `Tiingo WebSocket error: ${socketError}; closed (${code})${closeDetail}`
+      : `Tiingo WebSocket closed (${code})${closeDetail}`;
+    console.warn(`[TiingoFX] WebSocket closed code=${code}${closeReason ? ` reason=${closeReason}` : ''}${socketError ? ` prior_error=${socketError}` : ''}`);
     scheduleTiingoFxReconnect(token);
   });
 }

@@ -18,7 +18,10 @@ import {
 } from './src/events/eventLogic.ts';
 import { calculateMetricTrend, calculateOpenInterestTrend } from './src/services/openInterestTrend.ts';
 import { mergeBulkTickerMetrics } from './src/services/mexcTickerMetrics.ts';
-import { bootstrapTiingoFxFeed, getTiingoFxFeedSnapshot } from './src/fx/tiingoFxFeed.ts';
+import { bootstrapTiingoFxFeed, getFxInstrumentCatalog, getLatestFxQuote, getTiingoFxFeedSnapshot } from './src/fx/tiingoFxFeed.ts';
+import { fetchTiingoFxHistory } from './src/fx/fxCandleService.ts';
+
+const fxChartCandleCache = new Map<string, { expiresAt: number; candles: Array<Record<string, unknown>> }>();
 
 // dotenv/config reads from process.cwd(); also resolve the project .env beside
 // this server entry point so launches from another working directory still load
@@ -10553,7 +10556,13 @@ async function startServer() {
       ]);
 
       const clusters = computeLiveClusters();
-      const currentReferenceEvents = eventsResult.rows.filter((event: any) => eventMatchesCurrentReferenceCandle(event));
+      // FX recovery maintains and validates its own reference candles. The
+      // shared in-memory cache is populated by the main scanner startup path
+      // and can lag behind FX reference recovery, which would hide valid
+      // persisted Forex events from the FX scanner endpoint.
+      const currentReferenceEvents = marketType === 'FOREX'
+        ? eventsResult.rows
+        : eventsResult.rows.filter((event: any) => eventMatchesCurrentReferenceCandle(event));
 
       res.json({
         events: currentReferenceEvents.map((event: any) => {
@@ -10615,7 +10624,13 @@ async function startServer() {
   });
 
   app.get('/api/v1/fx/scanner/state', async (_req, res) => {
-    await sendAuthoritativeScannerState(res, { feedHealth: getTiingoFxFeedSnapshot() }, undefined, 'FOREX');
+    const livePrices = new Map(
+      getFxInstrumentCatalog().flatMap((instrument) => {
+        const quote = getLatestFxQuote(instrument.instrumentId);
+        return quote ? [[instrument.instrumentId, quote.midPrice] as const] : [];
+      }),
+    );
+    await sendAuthoritativeScannerState(res, { feedHealth: getTiingoFxFeedSnapshot() }, livePrices, 'FOREX');
   });
 
   app.get('/api/v1/fx/feed-health', (_req, res) => {
@@ -11017,11 +11032,11 @@ async function startServer() {
   // Historical/live candles endpoint (PRD Sections 11.1, 11.2, 17.6, 26.5, 36, 39)
   app.get('/api/v1/candles', async (req, res) => {
     const ALLOWED_TIMEFRAMES = ['1Y', '6M', '3M', 'M', 'W', 'D', '4H', '1H', '15m', '5m', '1m'] as const;
-    const CHART_ONLY_INTERVALS: Record<string, { interval: 'Min60' | 'Min15' | 'Min5' | 'Min1'; seconds: number }> = {
-      '1H': { interval: 'Min60', seconds: 60 * 60 },
-      '15m': { interval: 'Min15', seconds: 15 * 60 },
-      '5m': { interval: 'Min5', seconds: 5 * 60 },
-      '1m': { interval: 'Min1', seconds: 60 },
+    const CHART_ONLY_INTERVALS: Record<string, { interval: 'Min60' | 'Min15' | 'Min5' | 'Min1'; seconds: number; fxResample: string }> = {
+      '1H': { interval: 'Min60', seconds: 60 * 60, fxResample: '1hour' },
+      '15m': { interval: 'Min15', seconds: 15 * 60, fxResample: '15min' },
+      '5m': { interval: 'Min5', seconds: 5 * 60, fxResample: '5min' },
+      '1m': { interval: 'Min1', seconds: 60, fxResample: '1min' },
     };
     const DEFAULT_LIMIT = 500;
     const MAX_LIMIT = 1000;
@@ -11064,11 +11079,57 @@ async function startServer() {
     try {
       const chartOnlyInterval = CHART_ONLY_INTERVALS[timeframe];
       if (chartOnlyInterval) {
-        const instrumentResult = await pool.query<{ mexc_symbol: string | null; market_type: string }>(
-          `SELECT mexc_symbol, market_type FROM instruments WHERE instrument_id = $1 LIMIT 1`,
+        const instrumentResult = await pool.query<{ mexc_symbol: string | null; market_type: string; tiingo_symbol: string | null }>(
+          `SELECT mexc_symbol, market_type, tiingo_symbol FROM instruments WHERE instrument_id = $1 LIMIT 1`,
           [instrumentId]
         );
         const instrument = instrumentResult.rows[0];
+        if (instrument?.market_type === 'FOREX') {
+          const fxInstrument = getFxInstrumentCatalog().find((item) => item.instrumentId === instrumentId);
+          if (!fxInstrument || !instrument.tiingo_symbol) {
+            res.status(404).json({ instrument_id: instrumentId, timeframe, candles: [] });
+            return;
+          }
+
+          const now = Date.now();
+          const cacheKey = `${instrumentId}|${timeframe}|${req.query.anchor_time ?? 'live'}`;
+          const cached = fxChartCandleCache.get(cacheKey);
+          if (cached && cached.expiresAt > now) {
+            res.json({ instrument_id: instrumentId, timeframe, candles: cached.candles });
+            return;
+          }
+
+          const rawAnchorTime = typeof req.query.anchor_time === 'string' ? Date.parse(req.query.anchor_time) : NaN;
+          const anchorMs = Number.isFinite(rawAnchorTime) ? rawAnchorTime : null;
+          const barsBeforeAnchor = Math.floor(limit / 5);
+          const startMs = anchorMs !== null
+            ? Math.max(0, anchorMs - chartOnlyInterval.seconds * barsBeforeAnchor * 1000)
+            : now - chartOnlyInterval.seconds * limit * 1000;
+          const endMs = anchorMs !== null
+            ? Math.min(now, anchorMs + chartOnlyInterval.seconds * (limit - barsBeforeAnchor) * 1000)
+            : now;
+          const history = await fetchTiingoFxHistory(
+            fxInstrument,
+            new Date(startMs),
+            new Date(endMs),
+            { pool, resampleFreq: chartOnlyInterval.fxResample },
+          );
+          const candles = history
+            .filter((bar) => bar.timeMs >= startMs && bar.timeMs <= endMs)
+            .slice(-limit)
+            .map((bar) => ({
+              candle_open_time: new Date(bar.timeMs).toISOString(),
+              open_price: bar.open,
+              high_price: bar.high,
+              low_price: bar.low,
+              close_price: bar.close,
+              is_completed: true,
+            }));
+          fxChartCandleCache.set(cacheKey, { expiresAt: now + 10_000, candles });
+          res.json({ instrument_id: instrumentId, timeframe, candles });
+          return;
+        }
+
         if (!instrument || instrument.market_type !== 'CRYPTO' || !instrument.mexc_symbol) {
           res.status(404).json({ instrument_id: instrumentId, timeframe, candles: [] });
           return;

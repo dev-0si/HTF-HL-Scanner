@@ -309,7 +309,7 @@ export async function fetchTiingoFxHistory(
   instrument: FxInstrument,
   start: Date | string,
   end: Date | string,
-  options: { pool?: Pool; legacy?: boolean } = {},
+  options: { pool?: Pool; legacy?: boolean; resampleFreq?: string } = {},
 ): Promise<FxHistoryBar[]> {
   assertFxInstrument(instrument);
   const token = process.env.TIINGO_API_TOKEN?.trim();
@@ -332,7 +332,7 @@ export async function fetchTiingoFxHistory(
     const url = new URL(`https://api.tiingo.com/tiingo/fx/${encodeURIComponent(instrument.tiingoSymbol)}/prices`);
     url.searchParams.set('startDate', utcDateString(chunkStart));
     url.searchParams.set('endDate', utcDateString(chunkEnd));
-    url.searchParams.set('resampleFreq', FX_HISTORY_RESAMPLE);
+    url.searchParams.set('resampleFreq', options.resampleFreq ?? FX_HISTORY_RESAMPLE);
     if (options.legacy) url.searchParams.set('legacy', 'true');
 
     let response: Response | null = null;

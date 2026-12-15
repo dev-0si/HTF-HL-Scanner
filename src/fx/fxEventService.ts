@@ -495,6 +495,57 @@ export async function processFxQuote(
   const updated: FxActiveEventRecord[] = [];
   for (const row of active.rows) {
     const event = mapActiveEventRow(row, instrument);
+    const eventWindow = getFxCandleWindow(event.formingCandleOpenTime, event.timeframe);
+    if (at.getTime() >= eventWindow.closeTimeMs) {
+      const closedResult = await pool.query<{
+        candle_open_time: Date | string;
+        candle_close_time: Date | string;
+        open_price: string;
+        high_price: string;
+        low_price: string;
+        close_price: string;
+      }>(
+        `
+          SELECT candle_open_time, candle_close_time,
+            open_price::text AS open_price, high_price::text AS high_price,
+            low_price::text AS low_price, close_price::text AS close_price
+          FROM candles
+          WHERE instrument_id = $1 AND timeframe = $2
+            AND candle_open_time = to_timestamp($3 / 1000.0)
+            AND candle_close_time = to_timestamp($4 / 1000.0)
+            AND is_completed = TRUE AND source = 'TIINGO'
+          LIMIT 1
+        `,
+        [instrument.instrumentId, event.timeframe, eventWindow.openTimeMs, eventWindow.closeTimeMs],
+      );
+      const closed = closedResult.rows[0];
+      if (closed) {
+        await resolveFxEventsAtCandleClose(pool, instrument, event.timeframe, {
+          instrumentId: instrument.instrumentId,
+          timeframe: event.timeframe,
+          openTimeMs: new Date(closed.candle_open_time).getTime(),
+          closeTimeMs: new Date(closed.candle_close_time).getTime(),
+          open: Number(closed.open_price),
+          high: Number(closed.high_price),
+          low: Number(closed.low_price),
+          close: Number(closed.close_price),
+          source: 'TIINGO',
+          sampleCount: 0,
+          isReconciledCorrection: false,
+        });
+      } else {
+        // A closed-timeframe cross must not remain active when its verified
+        // candle is unavailable. Keep the row only while its candle is live.
+        await pool.query(
+          "DELETE FROM active_events WHERE event_id = $1::uuid AND instrument_id = $2 AND market_type = 'FOREX'",
+          [event.eventId, instrument.instrumentId],
+        );
+        fxActiveEventsById.delete(event.eventId);
+        fxActiveEventsByLifecycle.delete(activeLifecycleKey(event));
+        resetFxCrossDetector(event.instrumentId, event.timeframe);
+      }
+      continue;
+    }
     const next = await updateFxActiveEvent(pool, event, quote, event.recrossCount);
     if (next) updated.push(next);
   }
@@ -812,7 +863,12 @@ export async function recoverFxCatalog(
   fxCatalogRecoveryInProgress = true;
   const results: Array<{ instrumentId: string; result: FxRecoveryResult | null }> = [];
   try {
-    for (const instrument of instruments) {
+    // Recover the requested gold instrument first so its HTF references and
+    // event detection are ready without waiting for every FX pair's history.
+    const recoveryOrder = [...instruments].sort((left, right) =>
+      Number(right.kind === 'SPOT_METAL') - Number(left.kind === 'SPOT_METAL'),
+    );
+    for (const instrument of recoveryOrder) {
       try {
         const result = await recoverFxInstrument(pool, instrument);
         results.push({ instrumentId: instrument.instrumentId, result });

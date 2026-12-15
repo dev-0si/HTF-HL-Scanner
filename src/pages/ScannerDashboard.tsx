@@ -21,6 +21,7 @@ export const ScannerDashboard: React.FC = () => {
   const updateFilter = useScannerStore((s) => s.updateFilter);
   const loadThresholdSettings = useScannerStore((s) => s.loadThresholdSettings);
   const setLiveEvents = useScannerStore((s) => s.setLiveEvents);
+  const setFxEvents = useScannerStore((s) => s.setFxEvents);
   const setLiveClusters = useScannerStore((s) => s.setLiveClusters);
   const resetFilters = useScannerStore((s) => s.resetFilters);
   const selectEvent = useScannerStore((s) => s.selectEvent);
@@ -46,6 +47,20 @@ export const ScannerDashboard: React.FC = () => {
     const timer = window.setInterval(() => { void refresh(); }, 5000);
     return () => { active = false; window.clearInterval(timer); };
   }, [filters.market]);
+
+  // FX history recovery can finish after the initial dashboard state load.
+  // Refresh persisted FX cross events while the Forex market view is open.
+  useEffect(() => {
+    if (filters.market !== 'Forex') return;
+    let active = true;
+    const refresh = () => fetch('/api/v1/fx/scanner/state')
+      .then((response) => response.ok ? response.json() as Promise<{ events?: unknown }> : null)
+      .then((state) => { if (active && state) setFxEvents(state.events); })
+      .catch(() => undefined);
+    void refresh();
+    const timer = window.setInterval(() => { void refresh(); }, 5000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [filters.market, setFxEvents]);
 
   // Client-side filtering & sorting per PRD Section 7 & Section 22
   const eventById = useMemo(() => new Map(events.map((event) => [event.id, event])), [events]);

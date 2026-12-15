@@ -91,15 +91,6 @@ function liveBucketStart(timeframe: ChartTimeframe, now: Date): number {
     date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
   } else if (timeframe === 'M') {
     date.setUTCDate(1);
-  } else if (timeframe === '3M') {
-    date.setUTCDate(1);
-    date.setUTCMonth(Math.floor(date.getUTCMonth() / 3) * 3);
-  } else if (timeframe === '6M') {
-    date.setUTCDate(1);
-    date.setUTCMonth(Math.floor(date.getUTCMonth() / 6) * 6);
-  } else if (timeframe === '1Y') {
-    date.setUTCDate(1);
-    date.setUTCMonth(0);
   }
   return Math.floor(date.getTime() / 1000);
 }
@@ -336,7 +327,7 @@ export const EventChart: React.FC<EventChartProps> = ({ event }) => {
           const close = numberValue(row.close_price);
           if (time === null || open === null || high === null || low === null || close === null) return null;
           return { time, open, high, low, close } satisfies CandlestickData<Time>;
-        }).filter((candle): candle is CandlestickData<Time> => candle !== null);
+        }).filter((candle) => candle !== null);
         if (!cancelled) {
           setCandles(nextCandles);
           setLoadError(false);
