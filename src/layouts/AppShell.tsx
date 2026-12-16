@@ -108,6 +108,11 @@ export const AppShell: React.FC<AppShellProps> = ({
   // Close floating tools submenu on outside click or Escape
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
+      // On phones the submenu is an accordion inside the drawer. The desktop
+      // portal is hidden there, so treating its parent accordion as an outside
+      // click would unmount a tapped item before its click handler can run.
+      if (window.matchMedia('(max-width: 767px)').matches) return;
+
       if (
         toolsMenuRef.current &&
         !toolsMenuRef.current.contains(e.target as Node) &&
@@ -164,13 +169,13 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* ================================================================ */}
       {/* GLOBAL HEADER (Fixed 64px to 72px Height) — PRD Section 21.1    */}
       {/* ================================================================ */}
-      <header className="h-[68px] shrink-0 bg-[#08162B] border-b border-[#1E3A63] px-3 sm:px-5 flex items-center justify-between z-30 select-none">
+      <header className="h-auto min-h-[68px] shrink-0 bg-[#08162B] border-b border-[#1E3A63] px-2.5 py-2 sm:h-[68px] sm:px-5 sm:py-0 flex items-center justify-between gap-2 z-30 select-none">
         {/* Left Zone: Mobile toggle, branding & Page Title with Short Description */}
-        <div className="flex items-center gap-3">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-3">
           {/* Mobile menu toggle button */}
           <button
             onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-            className="md:hidden p-2 rounded hover:bg-[#14335E] text-[#8d90a0] hover:text-white transition-colors cursor-pointer min-h-[44px] min-w-[44px] flex items-center justify-center"
+            className="md:hidden shrink-0 p-2 rounded hover:bg-[#14335E] text-[#8d90a0] hover:text-white transition-colors cursor-pointer min-h-[44px] min-w-[44px] flex items-center justify-center"
             title="Open navigation menu"
             aria-label="Toggle navigation menu"
           >
@@ -178,17 +183,17 @@ export const AppShell: React.FC<AppShellProps> = ({
           </button>
 
           {/* Compact Logo Mark */}
-          <div className="flex items-center gap-3">
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
             <img
               src="/liquidity-hunters-icon.svg"
               alt="Liquidity Hunters"
-              className="h-10 w-10 rounded shadow-xs"
+              className="h-8 w-8 sm:h-10 sm:w-10 shrink-0 rounded shadow-xs"
             />
-            <div className="flex flex-col justify-center">
-              <h1 className="font-display font-bold text-sm sm:text-base text-white tracking-tight leading-tight">
+            <div className="min-w-0 flex flex-col justify-center">
+              <h1 className="font-display font-bold text-[13px] sm:text-base text-white tracking-tight leading-tight sm:whitespace-nowrap">
                 {pageTitle}
               </h1>
-              <p className="text-[11px] text-[#8d90a0] leading-none mt-0.5">
+              <p className="hidden sm:block text-[11px] text-[#8d90a0] leading-none mt-0.5">
                 {pageDescription}
               </p>
             </div>
@@ -196,11 +201,11 @@ export const AppShell: React.FC<AppShellProps> = ({
         </div>
 
         {/* Right Zone: Single UTC Clock + Settings Gear */}
-        <div className="flex items-center gap-2 sm:gap-3.5">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-3.5">
           {/* Single Live UTC Clock — Always visible near far-right per PRD Section 21.2 */}
-          <div className="flex items-center gap-1.5 text-xs font-mono-nums text-[#d4e4fa] bg-[#0F284B] px-2.5 py-1.5 rounded border border-[#1E3A63]">
-            <Clock className="w-3.5 h-3.5 text-[#38BDF8]" />
-            <span>{currentTimeUtc}</span>
+          <div className="flex shrink-0 items-center gap-1 sm:gap-1.5 whitespace-nowrap text-[10px] sm:text-xs font-mono-nums text-[#d4e4fa] bg-[#0F284B] px-1.5 sm:px-2.5 py-1.5 rounded border border-[#1E3A63]">
+            <Clock className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-[#38BDF8]" />
+            <span className="whitespace-nowrap">{currentTimeUtc}</span>
           </div>
 
           {/* Settings Gear — Accesses Global Settings Drawer per PRD Section 21.4 */}
@@ -253,7 +258,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                       <button
                         onClick={() => {
                           if (item.id === 'tools') {
-                            setIsToolsSubmenuOpen(!isToolsSubmenuOpen);
+                            setIsToolsSubmenuOpen((open) => !open);
                           } else {
                             handleSelectNav(item.id);
                             setIsMobileMenuOpen(false);

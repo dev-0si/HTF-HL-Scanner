@@ -62,11 +62,11 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
       {/* ============================================================== */}
       {/* 1. CONTROLS ROW                                                */}
       {/* ============================================================== */}
-      <div className="px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-start gap-2.5">
+      <div className="px-3 sm:px-4 py-2 sm:py-2.5 flex flex-wrap items-center justify-start gap-2 sm:gap-2.5">
         {/* Left cluster: Symbol search, Market tabs, Event type buttons, Timeframe buttons */}
-        <div className="flex flex-wrap items-center gap-2 lg:gap-2.5">
+        <div className="flex w-full flex-wrap items-center gap-2 lg:gap-2.5 sm:w-auto md:grid md:w-full md:flex-none md:grid-cols-[minmax(0,210px)_auto] md:gap-x-2.5 md:gap-y-2 lg:flex lg:w-auto lg:flex-none">
           {/* Symbol search per PRD 10.1 & 22.3 */}
-          <div className="relative min-w-[140px] sm:min-w-[170px] max-w-[210px]">
+          <div className="relative min-w-0 flex-1 max-w-none sm:flex-none sm:min-w-[170px] sm:max-w-[210px] md:w-full lg:w-auto">
             <Search className="w-3.5 h-3.5 text-[#8d90a0] absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -88,7 +88,7 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
           </div>
 
           {/* Market Tabs: All / Forex / Crypto per PRD 22.3 & design.md 10.2 */}
-          <div className="flex items-center gap-0.5 bg-[#0F284B] p-0.5 rounded border border-[#1E3A63]">
+          <div className="flex items-center gap-0.5 bg-[#0F284B] p-0.5 rounded border border-[#1E3A63] shrink-0">
             {marketTabs.map((tab) => {
               const isActive = filters.market === tab.id;
               return (
@@ -108,8 +108,9 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
             })}
           </div>
 
-          {/* Event Type Buttons: All / High / Low per PRD 22.3 & design.md 10.3 */}
-          <div className="flex items-center gap-0.5 bg-[#0F284B] p-0.5 rounded border border-[#1E3A63]">
+          <div className="flex w-full min-w-0 max-w-full items-center gap-1.5 sm:w-auto sm:gap-2 lg:gap-2.5 md:col-span-2 md:w-full lg:col-span-1 lg:w-auto">
+          {/* Event type and timeframe controls stay together on phones. */}
+          <div className="flex shrink-0 items-center gap-0.5 bg-[#0F284B] p-0.5 rounded border border-[#1E3A63]">
             {eventTypeButtons.map((btn) => {
               const isActive = filters.eventType === btn.id;
               return (
@@ -117,7 +118,7 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
                   key={btn.id}
                   onClick={() => onChangeFilter({ eventType: btn.id })}
                   type="button"
-                  className={`px-2 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`px-1 sm:px-2 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
                     isActive
                       ? 'bg-[#14335E] text-white font-semibold shadow-xs border border-[#2A4B7C]'
                       : 'text-[#c3c6d7] hover:text-white hover:bg-[#14335E]/40'
@@ -130,7 +131,7 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
           </div>
 
           {/* Timeframe Buttons: All / 1Y / 6M / 3M / M / W / D / 4H per PRD 22.3 */}
-          <div className="flex items-center gap-0.5 bg-[#0F284B] p-0.5 rounded border border-[#1E3A63] overflow-x-auto">
+          <div className="flex min-w-0 flex-1 items-center gap-0.5 bg-[#0F284B] p-0.5 rounded border border-[#1E3A63] overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-none md:flex-1 lg:flex-none">
             {timeframes.map((tf) => {
               const isActive = filters.timeframe === tf;
               return (
@@ -138,7 +139,7 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
                   key={tf}
                   onClick={() => handleTimeframeChange(tf)}
                   type="button"
-                  className={`px-1.5 sm:px-2 py-1 text-xs font-medium rounded font-mono-nums transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`flex-1 px-[2px] sm:px-2 py-1 text-center text-xs font-medium rounded font-mono-nums transition-colors cursor-pointer whitespace-nowrap ${
                     isActive
                       ? 'bg-[#2563eb] text-white font-semibold'
                       : 'text-[#c3c6d7] hover:text-white hover:bg-[#14335E]'
@@ -149,10 +150,32 @@ export const MainControlFilter: React.FC<MainControlFilterProps> = ({
               );
             })}
           </div>
+          {/* Tablet-only Filter button shares the second control row. */}
+          <button
+            type="button"
+            onClick={() => {
+              if (isMoreFiltersOpen) setIsMoreFiltersOpen(false);
+              else {
+                setFiltersLocked(false);
+                setIsMoreFiltersOpen(true);
+              }
+            }}
+            className={`hidden shrink-0 items-center gap-1.5 rounded border px-2.5 py-1 text-xs font-medium transition-colors md:flex lg:hidden ${
+              isMoreFiltersOpen
+                ? 'bg-[#14335E] text-[#38BDF8] border-[#2A4B7C]'
+                : 'bg-[#0F284B] text-[#c3c6d7] border-[#1E3A63] hover:text-white'
+            }`}
+            title="Toggle scanner filters"
+          >
+            <Sliders className="w-3.5 h-3.5" />
+            <span>Filter</span>
+            {isMoreFiltersOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </button>
+          </div>
         </div>
 
         {/* Right cluster: More Filters, Result count, Refresh/Reconcile */}
-        <div className="flex flex-wrap items-center justify-start gap-2 lg:gap-2.5">
+        <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto sm:justify-start lg:gap-2.5 md:hidden lg:flex">
           {/* More Filters Toggle */}
           <button
             type="button"

@@ -127,7 +127,10 @@ const pool = new Pool({
   max: 10,
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 10_000,
-  query_timeout: 20_000,
+  // Neon may take longer than 20 seconds to return the full reference-candle
+  // cache during bootstrap; aborting that read prevents all MEXC sockets from
+  // starting and leaves the crypto feed unavailable.
+  query_timeout: 60_000,
 });
 async function retryActiveEventInsert<T>(operation: () => Promise<T>): Promise<T> {
   let lastError: unknown;
@@ -10493,12 +10496,42 @@ async function startServer() {
     res: express.Response,
     extraPayload?: Record<string, unknown>,
     currentPriceOverrides?: Map<string, number>,
-    marketType?: 'FOREX' | 'CRYPTO'
+    marketType?: 'FOREX' | 'CRYPTO',
+    includeAuxiliaryState = true,
   ) {
     try {
-      const [eventsResult, providersResult, dataQualityResult] = await Promise.all([
-        pool.query(`
-          SELECT
+      const fastCryptoState = marketType === 'CRYPTO' && !includeAuxiliaryState;
+      const historyJoin = includeAuxiliaryState ? `
+            LEFT JOIN LATERAL (
+              SELECT event_type, resolved_at FROM event_history
+              WHERE instrument_id = ae.instrument_id AND timeframe = ae.timeframe
+              ORDER BY resolved_at DESC NULLS LAST, detected_at DESC LIMIT 1
+            ) history ON TRUE
+          ` : '';
+      const latestOutcomeColumns = includeAuxiliaryState
+        ? 'history.event_type AS latest_event_outcome, history.resolved_at AS latest_event_resolved_at'
+        : 'NULL::text AS latest_event_outcome, NULL::timestamptz AS latest_event_resolved_at';
+      const currentReferenceJoin = fastCryptoState ? `
+            JOIN candles current_ref ON current_ref.instrument_id = ae.instrument_id
+              AND current_ref.timeframe = ae.timeframe
+              AND current_ref.is_reference_candle = TRUE
+              AND current_ref.candle_open_time = ae.reference_candle_open_time
+              AND current_ref.candle_close_time = ae.forming_candle_open_time
+              AND current_ref.high_price = ae.reference_high
+              AND current_ref.low_price = ae.reference_low
+              AND CASE WHEN ae.reference_side = 'HIGH'
+                THEN current_ref.high_price ELSE current_ref.low_price END = ae.reference_level
+          ` : '';
+      const eventColumns = fastCryptoState ? `
+              ae.event_id, ae.instrument_id, i.display_symbol AS symbol, i.quote_asset,
+              ae.market_type, ae.timeframe, ae.reference_side,
+              ae.reference_candle_open_time, ae.reference_level, ae.forming_candle_open_time,
+              ae.trigger_price, ae.current_price, ae.distance_pct, ae.distance_abs,
+              ae.event_type, ae.lifecycle_state, ae.recross_count,
+              ae.detected_at, ae.last_updated_at, ae.turnover_24h_usd, ae.open_interest_usd,
+              ae.source, ae.timeframe_health,
+              ${latestOutcomeColumns}
+          ` : `
               ae.event_id, ae.instrument_id, i.display_symbol AS symbol, i.quote_asset,
               ae.market_type, ae.timeframe, ae.reference_side,
               ae.reference_candle_open_time, ae.reference_level,
@@ -10510,20 +10543,20 @@ async function startServer() {
               ae.bid_depth_10_usd, ae.ask_depth_10_usd, ae.is_liquidity_qualified,
               ae.scanner_relevance_score, ae.source, ae.timeframe_health,
               ae.data_quality,
-              history.event_type AS latest_event_outcome,
-              history.resolved_at AS latest_event_resolved_at
+              ${latestOutcomeColumns}
+          `;
+      const [eventsResult, providersResult, dataQualityResult] = await Promise.all([
+        pool.query(`
+          SELECT
+              ${eventColumns}
             FROM active_events ae
             JOIN instruments i ON i.instrument_id = ae.instrument_id
-            LEFT JOIN LATERAL (
-              SELECT event_type, resolved_at FROM event_history
-              WHERE instrument_id = ae.instrument_id AND timeframe = ae.timeframe
-              ORDER BY resolved_at DESC NULLS LAST, detected_at DESC LIMIT 1
-            ) history ON TRUE
-
+            ${currentReferenceJoin}
+            ${historyJoin}
           ${marketType ? 'WHERE ae.market_type = $1' : ''}
           ORDER BY detected_at DESC
         `, marketType ? [marketType] : []),
-        pool.query(`
+        includeAuxiliaryState ? pool.query(`
           SELECT DISTINCT ON (provider, component)
             health_id,
             provider,
@@ -10537,8 +10570,8 @@ async function startServer() {
             recorded_at
           FROM provider_health
           ORDER BY provider, component, recorded_at DESC
-        `),
-        pool.query(`
+        `) : Promise.resolve({ rows: [] }),
+        includeAuxiliaryState ? pool.query(`
           SELECT DISTINCT ON (instrument_id, timeframe)
             quality_id,
             instrument_id,
@@ -10552,7 +10585,7 @@ async function startServer() {
             resolved_at
           FROM data_quality_history
           ORDER BY instrument_id NULLS FIRST, timeframe NULLS FIRST, transitioned_at DESC
-        `),
+        `) : Promise.resolve({ rows: [] }),
       ]);
 
       const clusters = computeLiveClusters();
@@ -10597,7 +10630,8 @@ async function startServer() {
         config: {},
         ...(extraPayload ?? {}),
       });
-    } catch {
+    } catch (error) {
+      console.error('[Scanner] Failed to load authoritative scanner state:', error instanceof Error ? error.message : String(error));
       res.status(503).json({
         events: [],
         clusters: [],
@@ -10619,7 +10653,7 @@ async function startServer() {
   app.get('/api/v1/scanner/state', async (_req, res) => {
     const startedAt = Date.now();
     console.info('[Scanner] state_request_start', { at: new Date(startedAt).toISOString() });
-    await sendAuthoritativeScannerState(res);
+    await sendAuthoritativeScannerState(res, undefined, undefined, 'CRYPTO', false);
     console.info('[Scanner] state_request_end', { ms: Date.now() - startedAt, status: res.statusCode });
   });
 

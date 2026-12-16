@@ -42,6 +42,7 @@ interface ScannerStoreState {
   // Actions
   setEvents: (events: HTFEvent[]) => void;
   setLiveEvents: (events: unknown) => void;
+  setCryptoEvents: (events: unknown) => void;
   setFxEvents: (events: unknown) => void;
   applyLiveEventMessage: (message: ScannerEventMessage) => void;
   queueLiveEventUpdate: (message: ScannerEventMessage) => void;
@@ -181,6 +182,13 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
   setEvents: (events) => set((state) => ({ events, eventOrderVersion: state.eventOrderVersion + 1 })),
 
   setLiveEvents: (events) => set((state) => ({ events: normalizeServerEvents(events), eventOrderVersion: state.eventOrderVersion + 1 })),
+  setCryptoEvents: (events) => set((state) => {
+    const cryptoEvents = normalizeServerEvents(events).filter((event) => event.market === 'Crypto Perps');
+    return {
+      events: [...state.events.filter((event) => event.market !== 'Crypto Perps'), ...cryptoEvents],
+      eventOrderVersion: state.eventOrderVersion + 1,
+    };
+  }),
   setFxEvents: (events) => set((state) => {
     const fxEvents = normalizeServerEvents(events).filter((event) => event.market === 'Forex');
     return { events: [...state.events.filter((event) => event.market !== 'Forex'), ...fxEvents], eventOrderVersion: state.eventOrderVersion + 1 };
@@ -243,23 +251,49 @@ export const useScannerStore = create<ScannerStoreState>((set, get) => ({
 
     const startedAt = Date.now();
     console.info('[Scanner] state_load_start', { urls: ['/api/v1/scanner/state', '/api/v1/fx/scanner/state'], status: 'pending', count: get().events.length });
-    void Promise.all([fetch('/api/v1/scanner/state'), fetch('/api/v1/fx/scanner/state').catch(() => null)])
-      .then(async ([response, fxResponse]) => {
-        if (!response.ok) {
-          console.error('[Scanner] state_load_error', { status: response.status, count: get().events.length, durationMs: Date.now() - startedAt });
-          return;
+    const loadCryptoState = async () => {
+      const response = await fetch('/api/v1/scanner/state');
+      if (!response.ok) throw new Error(`Scanner state request failed (${response.status})`);
+      const state = await response.json() as { events?: unknown; clusters?: unknown };
+      get().setCryptoEvents(state.events);
+      get().setLiveClusters(state.clusters);
+      return response.status;
+    };
+    const retryCryptoState = () => {
+      window.setTimeout(() => {
+        void loadCryptoState().catch((error) => {
+          console.error('[Scanner] crypto state retry failed', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          retryCryptoState();
+        });
+      }, 15_000);
+    };
+    const scannerStateRequest = loadCryptoState();
+    const fxStateRequest = fetch('/api/v1/fx/scanner/state').then(async (response) => {
+      if (!response.ok) throw new Error(`FX scanner state request failed (${response.status})`);
+      const fxState = await response.json() as { events?: unknown };
+      get().setFxEvents(fxState.events);
+      return response.status;
+    });
+    void Promise.allSettled([scannerStateRequest, fxStateRequest])
+      .then(([scannerResult, fxResult]) => {
+        for (const [market, result] of [['scanner', scannerResult], ['FX', fxResult]] as const) {
+          if (result.status === 'rejected') {
+            console.error(`[Scanner] ${market} state_load_error`, {
+              count: get().events.length,
+              durationMs: Date.now() - startedAt,
+              error: result.reason instanceof Error ? result.reason.message : String(result.reason),
+            });
+            if (market === 'scanner') retryCryptoState();
+          }
         }
-        const state = (await response.json()) as { events?: unknown; clusters?: unknown };
-        get().setLiveEvents(state.events);
-        if (fxResponse?.ok) {
-          const fxState = await fxResponse.json() as { events?: unknown };
-          get().setFxEvents(fxState.events);
-        }
-        get().setLiveClusters(state.clusters);
-        console.info('[Scanner] state_load_end', { status: response.status, count: get().events.length, durationMs: Date.now() - startedAt });
-      })
-      .catch((error) => {
-        console.error('[Scanner] state_load_error', { status: null, count: get().events.length, durationMs: Date.now() - startedAt, error: error instanceof Error ? error.message : String(error) });
+        console.info('[Scanner] state_load_end', {
+          scannerStatus: scannerResult.status === 'fulfilled' ? scannerResult.value : null,
+          fxStatus: fxResult.status === 'fulfilled' ? fxResult.value : null,
+          count: get().events.length,
+          durationMs: Date.now() - startedAt,
+        });
       })
       .finally(() => {
         set({ isInitialDataLoaded: true });

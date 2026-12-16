@@ -96,10 +96,14 @@ export const ScannerDashboard: React.FC = () => {
     [displayedEventIds, eventById],
   );
 
-  // Aggregate metrics computed dynamically
-  const summaryMetrics = useMemo(() => {
-    return computeSummaryMetrics(events);
-  }, [eventOrderVersion]);
+  // Summary totals follow the selected market tab, independent of the table's
+  // other filters (timeframe, search, event type, and thresholds).
+  const summaryEvents = useMemo(() => {
+    if (filters.market === 'Forex') return events.filter((event) => event.market === 'Forex');
+    if (filters.market === 'Crypto') return events.filter((event) => event.market === 'Crypto Perps');
+    return events;
+  }, [events, filters.market]);
+  const summaryMetrics = useMemo(() => computeSummaryMetrics(summaryEvents), [summaryEvents]);
 
   const forexEventCount = events.filter((event) => event.market === 'Forex').length;
   const forexEmptyState = filters.market !== 'Forex' ? undefined : fxHealth?.status === 'SUBSCRIBED'

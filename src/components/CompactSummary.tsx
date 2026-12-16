@@ -8,17 +8,17 @@ interface CompactSummaryProps {
 
 export const CompactSummary: React.FC<CompactSummaryProps> = ({ metrics }) => {
   return (
-    <div className="w-full bg-[#0F284B] border-b border-[#1E3A63] px-3 sm:px-4 py-2">
+    <div className="w-full bg-[#0F284B] border-b border-[#1E3A63] px-3 sm:px-4 py-2 sm:py-2.5">
       <div className="flex items-center justify-between gap-3 text-xs">
         {/* Compact Metrics: Active Events, Clusters, Markets as small metrics */}
-        <div className="flex items-center gap-3 sm:gap-6 divide-x divide-[#1E3A63]/70">
+        <div className="grid w-full grid-cols-[max-content_max-content] justify-start gap-x-5 gap-y-2 sm:flex sm:w-auto sm:items-center sm:gap-6 sm:divide-x sm:divide-[#1E3A63]/70">
           {/* 1. Active Events */}
-          <div className="flex items-center gap-2">
-            <span className="text-[#8d90a0] flex items-center gap-1.5 font-medium">
-              <Activity className="w-3.5 h-3.5 text-[#38BDF8]" />
+          <div className="col-span-2 flex min-w-0 items-center justify-start gap-2 sm:col-span-1">
+            <span className="text-[#8d90a0] flex shrink-0 items-center gap-1.5 font-medium">
+              <Activity className="w-3.5 h-3.5 shrink-0 text-[#38BDF8]" />
               <span>Active Events</span>
             </span>
-            <div className="flex items-center gap-1.5 font-mono-nums">
+            <div className="flex shrink-0 items-center gap-1 font-mono-nums sm:gap-1.5">
               <span className="text-white font-bold text-xs sm:text-sm">
                 {metrics.activeEventsCount}
               </span>
@@ -34,9 +34,9 @@ export const CompactSummary: React.FC<CompactSummaryProps> = ({ metrics }) => {
           </div>
 
           {/* 2. Clusters */}
-          <div className="pl-3 sm:pl-6 flex items-center gap-2">
-            <span className="text-[#8d90a0] flex items-center gap-1.5 font-medium">
-              <Layers className="w-3.5 h-3.5 text-[#b4c5ff]" />
+          <div className="flex min-w-0 items-center justify-start gap-2 sm:pl-6">
+            <span className="text-[#8d90a0] flex min-w-0 items-center gap-1.5 font-medium">
+              <Layers className="w-3.5 h-3.5 shrink-0 text-[#b4c5ff]" />
               <span>Clusters</span>
             </span>
             <span className="font-mono-nums text-white font-bold text-xs sm:text-sm">
@@ -45,9 +45,9 @@ export const CompactSummary: React.FC<CompactSummaryProps> = ({ metrics }) => {
           </div>
 
           {/* 3. Markets */}
-          <div className="pl-3 sm:pl-6 flex items-center gap-2">
-            <span className="text-[#8d90a0] flex items-center gap-1.5 font-medium">
-              <ChartCandlestick className="w-3.5 h-3.5 text-[#6bd8cb]" />
+          <div className="flex min-w-0 items-center justify-start gap-2 sm:pl-6">
+            <span className="text-[#8d90a0] flex min-w-0 items-center gap-1.5 font-medium">
+              <ChartCandlestick className="w-3.5 h-3.5 shrink-0 text-[#6bd8cb]" />
               <span>Symbols</span>
             </span>
             <span className="font-mono-nums text-white font-bold text-xs sm:text-sm">

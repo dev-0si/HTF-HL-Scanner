@@ -695,20 +695,20 @@ export const ScannerTable: React.FC<ScannerTableProps> = ({
                 </div>
 
                 {/* Metrics Grid */}
-                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#1E3A63]/60 text-xs">
-                  <div>
+                <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_auto] gap-1.5 pt-2 border-t border-[#1E3A63]/60 text-xs">
+                  <div className="min-w-0">
                     <span className="text-[#8d90a0] block text-[10px]">Price / Level</span>
                     {renderPriceLevel(evt)}
                   </div>
 
-                  <div>
+                  <div className="min-w-0">
                     <span className="text-[#8d90a0] block text-[10px]">Turnover / OI</span>
-                    <span className="font-mono-nums text-[#d4e4fa]">
+                    <span className="block truncate font-mono-nums text-[#d4e4fa]">
                       {evt.market === 'Forex' ? 'N/A / N/A' : `${turnoverVal === undefined ? 'UNVERIFIED' : `$${formatCompact(turnoverVal)}`} / ${oiVal === undefined ? 'UNVERIFIED' : `$${formatCompact(oiVal)}`}`}
                     </span>
                   </div>
 
-                  <div className="text-right">
+                  <div className="text-left whitespace-nowrap">
                     <span className="text-[#8d90a0] block text-[10px]">Age</span>
                     <span className="font-mono-nums text-[#8d90a0]">
                       {formatScannerEventAge(evt.timeframe, evt.age, nowTimestamp)}
